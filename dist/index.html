@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>North Devon Surf Conditions</title>
+<!-- Crisp minimalist wave favicon -->
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%230f172a'><path d='M2 13c2.5 0 4-1.5 5.5-3s3-3 5.5-3 4 1.5 5.5 3 3 3 5.5 3v2c-2.5 0-4-1.5-5.5-3s-3-3-5.5-3-4 1.5-5.5 3-3 3-5.5 3v-2z'/></svg>">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,100..1000;1,9..40,100..1000&display=swap" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; }
+  body { 
+    font-family: 'DM Sans', -apple-system, sans-serif; 
+    background: #f8fafc; 
+    color: #0f172a; 
+    margin: 0; 
+    padding: 16px; 
+    -webkit-font-smoothing: antialiased;
+  }
+  .container { max-width: 650px; margin: 0 auto; }
+  .card { 
+    background: #ffffff; 
+    border: 2px solid #0f172a;
+    border-radius: 12px; 
+    padding: 20px; 
+    margin-bottom: 16px; 
+    box-shadow: 4px 4px 0px #0f172a; 
+  }
+  .hero { 
+    background: #0f172a; 
+    color: #ffffff; 
+    border: 2px solid #0f172a;
+    box-shadow: 4px 4px 0px #64748b; 
+  }
+  h1 { 
+    font-size: 14px; 
+    margin-top: 0; 
+    margin-bottom: 12px;
+    text-transform: uppercase; 
+    letter-spacing: 1.5px; 
+    font-weight: 700;
+    color: #64748b;
+  }
+  .hero h1 { color: #94a3b8; }
+
+  .spot-row { 
+    display: flex; 
+    justify-content: space-between; 
+    align-items: center; 
+    padding: 10px 0; 
+    border-bottom: 1px solid #e2e8f0; 
+  }
+  .spot-row:last-child { border-bottom: none; }
+  
+  .score { 
+    font-weight: 700; 
+    font-size: 15px; 
+    padding: 4px 10px; 
+    border-radius: 6px; 
+    background: #f1f5f9; 
+    border: 1px solid #cbd5e1;
+  }
+  .high-score { background: #0f172a; color: #fff; border-color: #0f172a; }
+  
+  .metrics-4 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+  @media(min-width: 520px) { .metrics-4 { grid-template-columns: repeat(4, 1fr); } }
+  .metric-box { 
+    background: #f8fafc; 
+    border: 1.5px solid #e2e8f0;
+    padding: 14px 8px; 
+    border-radius: 8px; 
+    text-align: center; 
+    display: flex; 
+    flex-direction: column; 
+    justify-content: space-between; 
+  }
+  .metric-box span.lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: #64748b; font-weight: 700; }
+  .metric-box .val { font-size: 17px; font-weight: 800; margin-top: 6px; color: #0f172a; line-height: 1.2; }
+  .metric-box .sub { font-size: 11px; font-weight: 600; color: #64748b; margin-top: 3px; }
+  
+  .arrow { 
+    display: inline-block; 
+    font-size: 14px; 
+    margin-left: 2px; 
+    transform: rotate(var(--deg)); 
+  }
+
+  .weather-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .weather-box { 
+    background: #f8fafc; 
+    border: 1.5px solid #e2e8f0;
+    padding: 12px; 
+    border-radius: 8px; 
+    font-size: 14px; 
+  }
+  .weather-box span { display: block; font-size: 11px; color: #64748b; text-transform: uppercase; font-weight: 600; margin-bottom: 2px; }
+  .weather-box strong { font-size: 15px; color: #0f172a; }
+</style>
+</head>
+<body>
+  <div class="container">
+    <div class="card hero">
+      <h1>Top Pick Right Now</h1>
+      <div style="font-size: 32px; font-weight: 800; margin: 4px 0; letter-spacing: -0.5px;">Croyde</div>
+      <p style="margin: 0; opacity: 0.85; font-size: 13px; font-weight: 400;">Score: 10/10 based on regional swell angles, wind protection, and tide height.</p>
+    </div>
+
+    <div class="card">
+      <h1>Live North Devon Surf</h1>
+      <div class="metrics-4">
+        <div class="metric-box">
+          <span class="lbl">Primary Swell</span>
+          <div class="val">3.4ft @ 10s</div>
+          <div class="sub">Deep-water buoy</div>
+        </div>
+        <div class="metric-box">
+          <span class="lbl">Projected Surf</span>
+          <div class="val">4–7 ft</div>
+          <div class="sub">Overhead</div>
+        </div>
+        <div class="metric-box">
+          <span class="lbl">Swell Direction</span>
+          <div class="val" style="font-size: 15px;">W (260°) <span class="arrow" style="--deg: 260deg;">↓</span></div>
+          <div class="sub">Groundswell angle</div>
+        </div>
+        <div class="metric-box">
+          <span class="lbl">Wind & Gusts</span>
+          <div class="val" style="font-size: 14px;">11 <span style="font-size:11px">mph</span> (G17)</div>
+          <div class="sub">SE (134°) <span class="arrow" style="--deg: 134deg;">↓</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h1>Weather & Environment</h1>
+      <div class="weather-grid" style="margin-bottom: 12px;">
+        <div class="weather-box">
+          <span>Overhead</span>
+          <strong>Overcast ☁️</strong>
+        </div>
+        <div class="weather-box">
+          <span>Air Temperature</span>
+          <strong>10°C</strong>
+        </div>
+        <div class="weather-box">
+          <span>Water Temperature</span>
+          <strong>12.2°C</strong>
+        </div>
+        <div class="weather-box">
+          <span>Sunrise / Sunset</span>
+          <strong>08:05 / 16:10</strong>
+        </div>
+      </div>
+      <div class="weather-box" style="width: 100%;">
+        <span>Tide Times</span>
+        <div style="margin-top: 8px;">
+          
+        <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-bottom: 1px solid #e2e8f0; border-radius: 6px; margin-bottom: 4px;">
+          <span style="font-size: 14px; font-weight: 500;">06:51</span>
+          <span style="font-size: 14px; font-weight: 600; color: #334155;">Mid Dropping</span>
+          <span style="font-size: 14px; font-weight: 700;">5.1m</span>
+        </div>
+        
+        <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-bottom: 1px solid #e2e8f0; border-radius: 6px; margin-bottom: 4px;">
+          <span style="font-size: 14px; font-weight: 500;">09:53</span>
+          <span style="font-size: 14px; font-weight: 600; color: #334155;">Low Tide</span>
+          <span style="font-size: 14px; font-weight: 700;">2.1m</span>
+        </div>
+        
+        <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-bottom: 1px solid #e2e8f0; border-radius: 6px; margin-bottom: 4px;">
+          <span style="font-size: 14px; font-weight: 500;">13:02</span>
+          <span style="font-size: 14px; font-weight: 600; color: #334155;">Mid Pushing</span>
+          <span style="font-size: 14px; font-weight: 700;">5.1m</span>
+        </div>
+        
+        <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-bottom: 1px solid #e2e8f0; border-radius: 6px; margin-bottom: 4px;">
+          <span style="font-size: 14px; font-weight: 500;">16:11</span>
+          <span style="font-size: 14px; font-weight: 600; color: #334155;">High Tide</span>
+          <span style="font-size: 14px; font-weight: 700;">8.2m</span>
+        </div>
+        
+        <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-bottom: 1px solid #e2e8f0; border-radius: 6px; margin-bottom: 4px;">
+          <span style="font-size: 14px; font-weight: 500;">19:14</span>
+          <span style="font-size: 14px; font-weight: 600; color: #334155;">Mid Dropping</span>
+          <span style="font-size: 14px; font-weight: 700;">5.1m</span>
+        </div>
+        
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h1>All Break Scores</h1>
+      <div class="spot-row"><span style="font-weight: 500;">Croyde</span><span class="score high-score">10/10</span></div><div class="spot-row"><span style="font-weight: 500;">Putsborough</span><span class="score ">4.5/10</span></div><div class="spot-row"><span style="font-weight: 500;">Saunton</span><span class="score high-score">9.0/10</span></div><div class="spot-row"><span style="font-weight: 500;">Woolacombe</span><span class="score high-score">8.0/10</span></div>
+    </div>
+  </div>
+</body>
+</html>
