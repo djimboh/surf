@@ -88,7 +88,20 @@ def get_wind_alignment(wind_dir):
         return "Offshore"
     if in_range(wind_dir, *ONSHORE_RANGE):
         return "Onshore"
-    return "Cross-shore"
+    return "Crosswind"
+
+
+COMPASS_POINTS = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+                  "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
+
+
+def deg_to_compass(deg):
+    return COMPASS_POINTS[int((deg % 360) / 22.5 + 0.5) % 16]
+
+
+def cleanliness_only(desc):
+    """'Ankle–Knee • Clean' -> 'Clean' (the 'Flat' description has no bullet)."""
+    return desc.split(" • ")[-1]
 
 
 def direction_factor(swell_dir):
@@ -129,7 +142,7 @@ def calculate_projected_surf(swell_ft, period_s, swell_dir, wind_mph, wind_dir):
         cleanliness = "Glassy"
     elif alignment == "Offshore":
         cleanliness = "Clean" if wind_mph < 12 else "Clean-ish"
-    elif alignment == "Cross-shore":
+    elif alignment == "Crosswind":
         if wind_mph < 8:
             cleanliness = "Clean-ish"
         elif wind_mph < 15:
@@ -213,6 +226,61 @@ def wmo_icon(code):
     if code is None:
         return ""
     return WMO_CONDITIONS.get(int(code), ("", ""))[1]
+
+
+_CLOUD = '<path d="M4 14.9A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.2"/>'
+ICONS = {
+    "sun": '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
+    "partly": '<path d="M12 2v2M4.93 4.93l1.41 1.41M20 12h2M19.07 4.93l-1.41 1.41M15.95 12.65a4 4 0 0 0-5.93-4.13"/><path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z"/>',
+    "cloud": '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
+    "fog": _CLOUD + '<path d="M16 17H7M17 21H9"/>',
+    "drizzle": _CLOUD + '<path d="M8 19v1M8 14v1M16 19v1M16 14v1M12 21v1M12 16v1"/>',
+    "rain": _CLOUD + '<path d="M16 14v6M8 14v6M12 16v6"/>',
+    "snow": _CLOUD + '<path d="M8 15h.01M8 19h.01M12 17h.01M12 21h.01M16 15h.01M16 19h.01"/>',
+    "thunder": '<path d="M6 16.33A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 .5 8.97"/><path d="m13 12-3 5h4l-3 5"/>',
+    "thermometer": '<path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"/>',
+    "waves": '<path d="M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/>',
+    "sunrise": '<path d="M12 2v8"/><path d="m4.93 10.93 1.41 1.41"/><path d="M2 18h2"/><path d="M20 18h2"/><path d="m19.07 10.93-1.41 1.41"/><path d="M22 22H2"/><path d="m8 6 4-4 4 4"/><path d="M16 18a4 4 0 0 0-8 0"/>',
+    "sunset": '<path d="M12 10V2"/><path d="m4.93 10.93 1.41 1.41"/><path d="M2 18h2"/><path d="M20 18h2"/><path d="m19.07 10.93-1.41 1.41"/><path d="M22 22H2"/><path d="m16 6-4 4-4-4"/><path d="M16 18a4 4 0 0 0-8 0"/>',
+}
+
+
+def svg_icon(name, size=16):
+    """Monochrome line icon that takes its colour from the surrounding text (works in dark mode)."""
+    return (f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+            f'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" '
+            f'style="display:inline-block; vertical-align:-3px; flex-shrink:0;">{ICONS[name]}</svg>')
+
+
+def wmo_icon_name(code):
+    if code is None:
+        return "cloud"
+    c = int(code)
+    if c in (0, 1):
+        return "sun"
+    if c == 2:
+        return "partly"
+    if c in (45, 48):
+        return "fog"
+    if 51 <= c <= 57:
+        return "drizzle"
+    if 61 <= c <= 67 or 80 <= c <= 82:
+        return "rain"
+    if 71 <= c <= 77 or c in (85, 86):
+        return "snow"
+    if c >= 95:
+        return "thunder"
+    return "cloud"
+
+
+def wmo_svg(code, size=16):
+    return svg_icon(wmo_icon_name(code), size)
+
+
+def wmo_name(code):
+    if code is None:
+        return "n/a"
+    return WMO_CONDITIONS.get(int(code), ("Unsettled", ""))[0]
 
 
 # ---------------------------------------------------------------------------
@@ -651,21 +719,22 @@ def build_extended_forecast(marine, weather, now):
 
             surf_r, surf_d = calculate_projected_surf(
                 c["swell_ft"], c["period"], c["swell_dir"], c["wind"], c["wind_dir"])
-            icon = wmo_icon(c["code"])
+            icon = wmo_svg(c["code"], 14)
             temp = f"{round(c['air_temp'])}°C" if c["air_temp"] is not None else ""
             s_dir = round(c["swell_dir"])
 
             slots.append({
                 "label": format_12hr(f"{h:02d}:00"),
-                "sub_info": f"{icon} {temp}".strip(),
+                "sub_info": f"{temp} {icon}".strip(),
                 "swell": f"{round(c['swell_ft'], 1)}ft @ {round(c['period'])}s",
-                "swell_meta": f"{s_dir}° ({wave_power_kw(c['swell_ft'], c['period'])} kW/m)",
+                "swell_meta": f"{wave_power_kw(c['swell_ft'], c['period'])} kW",
                 "swell_deg": s_dir,
                 "surf_range": surf_r,
-                "surf_desc": surf_d,
+                "surf_desc": cleanliness_only(surf_d),
                 "wind_val": f"{round(c['wind'])}–{round(c['gust'])}",
                 "wind_desc": get_wind_alignment(c["wind_dir"]),
                 "wind_dir": round(c["wind_dir"]),
+                "wind_compass": deg_to_compass(c["wind_dir"]),
             })
 
         days_data.append({"date": date_str, "slots": slots})
@@ -697,18 +766,16 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
     last_light = weather_env.get('last_light') or add_mins(weather_env['sunset'], 45)
 
     timeline_events = [
-        {"time": weather_env['sunrise'], "label": f"Sunrise {format_12hr(weather_env['sunrise'])}", "type": "sun", "mins": time_to_mins(weather_env['sunrise'])}
+        {"label": weather_env['sunrise'], "icon": svg_icon("sunrise", 16), "type": "sun", "mins": time_to_mins(weather_env['sunrise'])},
+        {"label": weather_env['sunset'], "icon": svg_icon("sunset", 16), "type": "sun", "mins": time_to_mins(weather_env['sunset'])},
     ]
     for t in tide_timeline:
         timeline_events.append({
-            "time": t['raw_time'],
-            "label": f"{t['time']} {t['arrow']}",
+            "label": t['raw_time'],
+            "icon": t['arrow'],
             "type": "tide",
             "mins": time_to_mins(t['raw_time'])
         })
-    timeline_events.extend([
-        {"time": weather_env['sunset'], "label": f"Sunset {format_12hr(weather_env['sunset'])}", "type": "sun", "mins": time_to_mins(weather_env['sunset'])}
-    ])
 
     timeline_events = sorted(timeline_events, key=lambda x: x['mins'])
 
@@ -719,6 +786,7 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
         timeline_nodes_html += f"""
         <div style="flex: 1; text-align: center; position: relative; padding: 4px 2px;">
           <div style="font-size: 11px; font-weight: {font_w}; color: {node_color}; white-space: nowrap;">{ev['label']}</div>
+          <div style="font-size: 16px; line-height: 1.2; margin-top: 3px; color: {node_color};">{ev['icon']}</div>
         </div>
         """
 
@@ -728,6 +796,11 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
           <div style="font-size: 11px; font-weight: 600; color: var(--text-muted);">Tide data unavailable</div>
         </div>
         """
+
+    weather_icon_html = wmo_svg(weather_env.get('code'), 30)
+    weather_name = wmo_name(weather_env.get('code'))
+    air_icon = svg_icon("thermometer", 14)
+    water_icon = svg_icon("waves", 14)
 
     forecast_html = ""
     for day in extended_forecast:
@@ -740,7 +813,7 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
                 <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">{s['sub_info']}</span>
               </div>
               <div style="display: flex; flex-direction: column; line-height: 1.2;">
-                <span style="font-weight: 700; color: var(--text-main);">{s['swell']}</span>
+                <span style="font-weight: 700; color: var(--text-main); white-space: nowrap;">{s['swell']}</span>
                 <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">{s['swell_meta']} <span class="arrow" style="--deg: {s['swell_deg']}deg; font-size: 11px;">↓</span></span>
               </div>
               <div style="display: flex; flex-direction: column; line-height: 1.2;">
@@ -752,13 +825,16 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
                   <span style="font-weight: 700; color: var(--text-main);">{s['wind_val']}</span>
                   <span style="font-size: 11px; color: var(--text-secondary); font-weight: 400;">{s['wind_desc']}</span>
                 </div>
-                <span class="arrow-lg" style="--deg: {s['wind_dir']}deg;">↓</span>
+                <div style="display: flex; flex-direction: column; align-items: center; line-height: 1; min-width: 24px;">
+                  <span class="arrow-lg" style="--deg: {s['wind_dir']}deg;">↓</span>
+                  <span style="font-size: 9px; font-weight: 600; color: var(--text-muted); margin-top: 3px;">{s['wind_compass']}</span>
+                </div>
               </div>
             </div>
             """
         forecast_html += f"""
         <div style="margin-bottom: 18px;">
-          <h2 style="font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: var(--text-muted); margin-bottom: 6px; border-bottom: 1.5px solid var(--border-color); padding-bottom: 4px;">{day['date']}</h2>
+          <h2 style="font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: var(--text-muted); margin: 0 0 2px 0;">{day['date']}</h2>
           <div class="forecast-grid forecast-header">
             <span>Time</span>
             <span>Swell</span>
@@ -837,13 +913,13 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
   .metric-box .sub { font-size: 11px; font-weight: 600; color: var(--text-muted); margin-top: 3px; }
   .arrow { display: inline-block; font-size: 14px; margin-left: 2px; transform: rotate(var(--deg)); }
   .arrow-lg { display: inline-block; font-size: 22px; line-height: 1; transform: rotate(var(--deg)); }
-  .forecast-grid { display: grid; grid-template-columns: 1fr 1fr 1fr 1.2fr; align-items: center; gap: 8px; padding: 8px 6px; }
+  .forecast-grid { display: grid; grid-template-columns: 0.8fr 1.3fr 0.9fr 1.3fr; align-items: center; gap: 6px; padding: 8px 4px; }
   .forecast-header { font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); font-weight: 700; padding-bottom: 4px; border-bottom: 1px solid var(--border-color); }
   .forecast-row { border-bottom: 1px solid var(--border-color); font-size: 13px; }
   .forecast-row:last-child { border-bottom: none; }
   .weather-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
   .weather-box { background: var(--bg-color); border: 1.5px solid var(--border-color); padding: 12px 10px; border-radius: 8px; font-size: 14px; }
-  .weather-box span { display: block; font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 600; margin-bottom: 2px; }
+  .weather-box > span { display: block; font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 600; margin-bottom: 2px; }
   .weather-box strong { font-size: 14px; color: var(--text-main); }
     """
 
@@ -918,15 +994,15 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
       <div class="weather-grid" style="margin-bottom: 12px;">
         <div class="weather-box">
           <span>Weather</span>
-          <strong>{weather_env['condition']}</strong>
+          <strong title="{weather_name}" aria-label="{weather_name}" style="display: block; line-height: 1;">{weather_icon_html}</strong>
         </div>
         <div class="weather-box">
-          <span>Temperatures</span>
-          <strong>{weather_env['air_temp']}° air / {weather_env['water_temp']}° water</strong>
+          <span>Temps</span>
+          <strong style="white-space: nowrap;"><span title="Air">{air_icon} {weather_env['air_temp']}°</span> <span title="Water" style="margin-left: 6px;">{water_icon} {weather_env['water_temp']}°</span></strong>
         </div>
         <div class="weather-box">
-          <span>First / Last Light</span>
-          <strong>{format_12hr(first_light)} / {format_12hr(last_light)}</strong>
+          <span>Daylight</span>
+          <strong style="white-space: nowrap;">{first_light} / {last_light}</strong>
         </div>
       </div>
       <div class="weather-box" style="width: 100%;">
@@ -938,12 +1014,12 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
     </div>
 
     <div class="card">
-      <h1>3-Day Outlook</h1>
+      <h1>3-day forecast</h1>
       {forecast_html}
     </div>
 
     <div class="card">
-      <h1>Spot Breakdown & Live Commentary</h1>
+      <h1>Recommended Break</h1>
       {commentary_html}
     </div>
   </div>
@@ -1053,10 +1129,11 @@ def main():
         "energy": wave_power_kw(swell_ft, swell_period),
     }
     # Top box shows the cleanliness rating only ("Ankle–Knee • Clean" -> "Clean")
-    surf_proj = {"range": surf_range, "desc": surf_desc.split(" • ")[-1]}
+    surf_proj = {"range": surf_range, "desc": cleanliness_only(surf_desc)}
     wind = {"speed": wind_spd, "gust": wind_gust, "dir": wind_dir}
     weather_env = {
-        "condition": wmo_to_monochrome_condition(cond["code"]),
+        "condition": wmo_name(cond["code"]),
+        "code": cond["code"],
         "air_temp": round(cond["air_temp"]) if cond["air_temp"] is not None else "–",
         "water_temp": round(cond["water_temp"]) if cond["water_temp"] is not None else "–",
         **sun,
