@@ -679,7 +679,7 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
         src = next((p for p in (SCRIPT_DIR / logo, Path(logo)) if p.exists()), None)
         if src:
             shutil.copyfile(src, Path("dist") / logo)
-        else:
+        elif not (Path("dist") / logo).exists():
             log.warning("%s not found, the logo will be missing from dist/", logo)
 
     wind_alignment_live = get_wind_alignment(wind_data['dir'])
