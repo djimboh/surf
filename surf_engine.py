@@ -240,6 +240,7 @@ ICONS = {
     "thunder": '<path d="M6 16.33A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 .5 8.97"/><path d="m13 12-3 5h4l-3 5"/>',
     "thermometer": '<path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"/>',
     "waves": '<path d="M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/>',
+    "moon": '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
     "sunrise": '<path d="M12 2v8"/><path d="m4.93 10.93 1.41 1.41"/><path d="M2 18h2"/><path d="M20 18h2"/><path d="m19.07 10.93-1.41 1.41"/><path d="M22 22H2"/><path d="m8 6 4-4 4 4"/><path d="M16 18a4 4 0 0 0-8 0"/>',
     "sunset": '<path d="M12 10V2"/><path d="m4.93 10.93 1.41 1.41"/><path d="M2 18h2"/><path d="M20 18h2"/><path d="m19.07 10.93-1.41 1.41"/><path d="M22 22H2"/><path d="m16 6-4 4-4-4"/><path d="M16 18a4 4 0 0 0-8 0"/>',
 }
@@ -697,21 +698,27 @@ def generate_spot_commentary(swell_ft, swell_dir, period, wind_mph, wind_dir):
 # ---------------------------------------------------------------------------
 # Extended forecast
 # ---------------------------------------------------------------------------
-DAY_SLOT_HOURS = {0: [7, 10, 13, 16, 19], 1: [7, 10, 13, 16, 19], 2: [7, 11, 15]}
+DAY_SLOT_HOURS = {0: [7, 10, 13, 16, 19], 1: [7, 10, 13, 16, 19], 2: [7, 11, 15], 3: [7, 11, 15]}
+HIDE_TODAY_FROM_HOUR = 20  # from 8pm today has no slots left worth showing
 
 
 def build_extended_forecast(marine, weather, now):
     days_data = []
-    for day_offset in range(3):
+    first_offset = 1 if now.hour >= HIDE_TODAY_FROM_HOUR else 0
+    for day_offset in range(first_offset, first_offset + 3):
         day = (now + timedelta(days=day_offset)).date()
         date_str = day.strftime("%A, %d %b")
         if day_offset == 0:
             date_str += " (Today)"
 
         slots = []
-        for h in DAY_SLOT_HOURS[day_offset]:
-            if day_offset == 0 and h < now.hour:
-                continue  # already in the past
+        hours = DAY_SLOT_HOURS[day_offset]
+        if day_offset == 0:
+            # keep the slot we are currently in, so you can see how conditions are changing
+            earlier = [h for h in hours if h <= now.hour]
+            hours = [h for h in hours if h >= (earlier[-1] if earlier else hours[0])]
+
+        for h in hours:
             when = datetime(day.year, day.month, day.day, h)
             c = read_conditions(marine, weather, when)
             if c is None:
@@ -726,10 +733,10 @@ def build_extended_forecast(marine, weather, now):
             slots.append({
                 "label": format_12hr(f"{h:02d}:00"),
                 "sub_info": f"{temp} {icon}".strip(),
-                "swell": f"{round(c['swell_ft'], 1)}ft @ {round(c['period'])}s",
+                "swell": f"{round(c['swell_ft'], 1)}ft, {round(c['period'])}s",
                 "swell_meta": f"{wave_power_kw(c['swell_ft'], c['period'])} kW",
                 "swell_deg": s_dir,
-                "surf_range": surf_r,
+                "surf_range": surf_r.replace(" ft", "ft"),
                 "surf_desc": cleanliness_only(surf_d),
                 "wind_val": f"{round(c['wind'])}–{round(c['gust'])}",
                 "wind_desc": get_wind_alignment(c["wind_dir"]),
@@ -737,7 +744,8 @@ def build_extended_forecast(marine, weather, now):
                 "wind_compass": deg_to_compass(c["wind_dir"]),
             })
 
-        days_data.append({"date": date_str, "slots": slots})
+        if slots:
+            days_data.append({"date": date_str, "slots": slots})
 
     return days_data
 
@@ -809,20 +817,20 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
             slots_html += f"""
             <div class="forecast-grid forecast-row">
               <div style="display: flex; flex-direction: column; line-height: 1.2;">
-                <span style="font-weight: 600; color: var(--text-main);">{s['label']}</span>
+                <span style="font-size: 14.5px; font-weight: 600; color: var(--text-main);">{s['label']}</span>
                 <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">{s['sub_info']}</span>
               </div>
               <div style="display: flex; flex-direction: column; line-height: 1.2;">
-                <span style="font-weight: 700; color: var(--text-main); white-space: nowrap;">{s['swell']}</span>
-                <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">{s['swell_meta']} {s['swell_deg']}°</span>
+                <span style="font-size: 14.5px; font-weight: 700; color: var(--text-main);">{s['surf_range']}</span>
+                <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">{s['surf_desc']}</span>
               </div>
               <div style="display: flex; flex-direction: column; line-height: 1.2;">
-                <span style="font-weight: 700; color: var(--text-main);">{s['surf_range']}</span>
-                <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">{s['surf_desc']}</span>
+                <span style="font-size: 14.5px; font-weight: 700; color: var(--text-main); white-space: nowrap;">{s['swell']}</span>
+                <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">{s['swell_meta']} {s['swell_deg']}°</span>
               </div>
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
                 <div style="display: flex; flex-direction: column; text-align: left; line-height: 1.2;">
-                  <span style="font-weight: 700; color: var(--text-main);">{s['wind_val']}</span>
+                  <span style="font-size: 14.5px; font-weight: 700; color: var(--text-main);">{s['wind_val']}</span>
                   <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">{s['wind_desc']}</span>
                 </div>
                 <div style="display: flex; flex-direction: column; align-items: center; line-height: 1; min-width: 24px;">
@@ -837,8 +845,8 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
           <h2 style="font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: var(--text-muted); margin: 0 0 2px 0;">{day['date']}</h2>
           <div class="forecast-grid forecast-header">
             <span>Time</span>
-            <span>Swell</span>
             <span>Surf</span>
+            <span>Swell</span>
             <span>Wind</span>
           </div>
           {slots_html}
@@ -913,7 +921,7 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
   .metric-box .sub { font-size: 11px; font-weight: 600; color: var(--text-muted); margin-top: 3px; }
   .arrow { display: inline-block; font-size: 14px; margin-left: 2px; transform: rotate(var(--deg)); }
   .arrow-lg { display: inline-block; font-size: 22px; line-height: 1; transform: rotate(var(--deg)); }
-  .forecast-grid { display: grid; grid-template-columns: 0.8fr 1.3fr 1fr minmax(88px, 0.8fr); align-items: center; gap: 6px; padding: 8px 4px; }
+  .forecast-grid { display: grid; grid-template-columns: 0.8fr 1fr 1.3fr minmax(88px, 0.8fr); align-items: center; gap: 6px; padding: 8px 4px; }
   .forecast-header { font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); font-weight: 700; padding-bottom: 4px; border-bottom: 1px solid var(--border-color); }
   .forecast-row { border-bottom: 1px solid var(--border-color); font-size: 13px; }
   .forecast-row:last-child { border-bottom: none; }
@@ -946,12 +954,12 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
   <div class="container">
     <div class="top-bar">
       <div class="theme-switch-wrapper">
-        <span>Light</span>
+        <span title="Light mode">{svg_icon("sun", 16)}</span>
         <label class="theme-switch" aria-label="Toggle Dark Mode">
           <input type="checkbox" id="theme-toggle">
           <span class="slider"></span>
         </label>
-        <span>Dark</span>
+        <span title="Dark mode">{svg_icon("moon", 16)}</span>
       </div>
     </div>
 
@@ -984,7 +992,7 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
         <div class="metric-box">
           <span class="lbl">Wind <span style="text-transform: none;">(mph)</span></span>
           <div class="val">{wind_data['speed']}–{wind_data['gust']} <span class="arrow" style="--deg: {wind_data['dir']}deg; font-size: 19px; vertical-align: -1px;">↓</span></div>
-          <div class="sub" style="font-weight: 500; color: var(--text-secondary); font-size: 11px;">{wind_alignment_live}</div>
+          <div class="sub">{wind_alignment_live}</div>
         </div>
       </div>
     </div>
