@@ -1,29 +1,62 @@
-import os
+import itertools
+import logging
 import math
+import os
+import shutil
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+try:
+    from zoneinfo import ZoneInfo  # Python 3.9+
+except ImportError:  # Python 3.7/3.8: pip install backports.zoneinfo
+    from backports.zoneinfo import ZoneInfo
+
 import requests
-from datetime import datetime, timezone, timedelta
 
-# North Devon Coordinates (offshore buoy point just outside Baggy Point)
+log = logging.getLogger("surf_engine")
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+# North Devon coordinates (offshore point just outside Baggy Point)
 LAT, LON = 51.135, -4.265
+UK_TZ = ZoneInfo("Europe/London")
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+LOGO_FILES = ("jsf_logo.png", "jsf_logo_white.png")
+
+# Environment Agency tide gauge for the area
+EA_STATION_ID = "E72439"
+HALF_TIDE_MIN = 372.5  # half a lunar semi-diurnal cycle, used if observed intervals are unusable
+
+OPTIMUM_SWELL_DIR = 285
+
+# Komar-Gaughan style breaking height coefficient. The textbook value is 0.39,
+# but 0.32 was calibrated against Surfline, where 0.39 overestimated heights.
+BREAKER_COEFF = 0.32
+
+# Wind bands (degrees the wind blows FROM). Beaches here face roughly west, so
+# offshore is easterly. Tune these to match your own reading of each spot.
+OFFSHORE_RANGE = (60, 130)
+ONSHORE_RANGE = (240, 320)
+LIGHT_WIND_MPH = 5
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
 def get_uk_time():
-    """Returns current UK local time, automatically adjusting for BST (summer) and GMT (winter)."""
-    utc_now = datetime.now(timezone.utc)
-    year = utc_now.year
-    dst_start = datetime(year, 3, 31, tzinfo=timezone.utc)
-    dst_start -= timedelta(days=(dst_start.weekday() + 1) % 7)
-    dst_end = datetime(year, 10, 31, tzinfo=timezone.utc)
-    dst_end -= timedelta(days=(dst_end.weekday() + 1) % 7)
-    
-    is_bst = dst_start <= utc_now < dst_end
-    offset = timedelta(hours=1) if is_bst else timedelta(hours=0)
-    return utc_now + offset
+    """Current time in the UK, DST handled by the tz database."""
+    return datetime.now(UK_TZ)
 
-def deg_to_compass(deg):
-    dirs = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
-    val = int((deg / 22.5) + 0.5)
-    compass = dirs[(val % 16)]
-    return compass, deg
+
+def time_to_mins(t_str):
+    try:
+        parts = t_str.split(":")
+        return int(parts[0]) * 60 + int(parts[1])
+    except Exception:
+        return 0
+
 
 def format_12hr(time_str):
     try:
@@ -40,344 +73,659 @@ def format_12hr(time_str):
     except Exception:
         return time_str
 
-def calculate_projected_surf(swell_ft, period_s, swell_dir):
+
+def angular_diff(a, b):
+    return abs((a - b + 180) % 360 - 180)
+
+
+def in_range(deg, lo, hi):
+    """True if deg lies in the clockwise arc lo..hi (handles wrap past 360)."""
+    return (deg - lo) % 360 <= (hi - lo) % 360
+
+
+def get_wind_alignment(wind_dir):
+    if in_range(wind_dir, *OFFSHORE_RANGE):
+        return "Offshore"
+    if in_range(wind_dir, *ONSHORE_RANGE):
+        return "Onshore"
+    return "Cross-shore"
+
+
+def direction_factor(swell_dir):
+    """Smooth penalty for swell angles away from the optimum, instead of a hard step."""
+    diff = angular_diff(swell_dir, OPTIMUM_SWELL_DIR)
+    if diff <= 30:
+        return 1.0
+    if diff >= 75:
+        return 0.6
+    return 1.0 - 0.4 * (diff - 30) / 45
+
+
+def breaking_height_ft(swell_ft, period_s, swell_dir):
     if swell_ft <= 0.2 or period_s <= 0:
+        return 0.0
+    g = 9.81
+    h0_m = swell_ft * 0.3048
+    hb_m = BREAKER_COEFF * (g ** 0.2) * ((period_s * (h0_m ** 2)) ** 0.4)
+    return (hb_m / 0.3048) * direction_factor(swell_dir)
+
+
+def wave_power_kw(swell_ft, period_s):
+    """Deep-water wave power in kW per metre of crest: ~0.49 * Hs^2 * T (Hs in metres)."""
+    return round(0.49 * (swell_ft * 0.3048) ** 2 * period_s, 1)
+
+
+def calculate_projected_surf(swell_ft, period_s, swell_dir, wind_mph, wind_dir):
+    hb_ft = breaking_height_ft(swell_ft, period_s, swell_dir)
+    if hb_ft < 1.0:
         return "0–1 ft", "Flat"
 
-    h0_m = swell_ft * 0.3048
-    g = 9.81
-    hb_m = 0.39 * (g ** 0.2) * ((period_s * (h0_m ** 2)) ** 0.4)
-    hb_ft = hb_m / 0.3048
+    low_ft = max(1, math.floor(hb_ft * 0.85))
+    high_ft = max(low_ft + 1, math.ceil(hb_ft * 1.05))
 
-    if swell_dir < 245 or swell_dir > 325:
-        hb_ft *= 0.85
+    alignment = get_wind_alignment(wind_dir)
 
-    low_ft = max(1, math.floor(hb_ft * 0.9))
-    high_ft = max(low_ft + 1, math.ceil(hb_ft * 1.15))
+    if wind_mph < LIGHT_WIND_MPH:
+        cleanliness = "Glassy"
+    elif alignment == "Offshore":
+        cleanliness = "Clean" if wind_mph < 12 else "Clean-ish"
+    elif alignment == "Cross-shore":
+        if wind_mph < 8:
+            cleanliness = "Clean-ish"
+        elif wind_mph < 15:
+            cleanliness = "Choppy"
+        else:
+            cleanliness = "Messy"
+    else:  # Onshore
+        if wind_mph < 10:
+            cleanliness = "Choppy"
+        elif wind_mph < 18:
+            cleanliness = "Messy"
+        else:
+            cleanliness = "Blown-out"
 
     avg_ft = (low_ft + high_ft) / 2
     if avg_ft < 2.0:
-        desc = "Ankle–Knee"
-    elif avg_ft < 3.5:
-        desc = "Waist–Chest"
-    elif avg_ft < 5.0:
-        desc = "Chest–Head"
-    elif avg_ft < 7.0:
-        desc = "Overhead"
+        desc = f"Ankle–Knee • {cleanliness}"
+    elif avg_ft < 3.2:
+        desc = f"Waist–Chest • {cleanliness}"
+    elif avg_ft < 4.5:
+        desc = f"Chest–Head • {cleanliness}"
+    elif avg_ft < 6.0:
+        desc = f"Head High+ • {cleanliness}"
     else:
-        desc = "Double Overhead+"
+        desc = f"Overhead • {cleanliness}"
 
     return f"{low_ft}–{high_ft} ft", desc
 
-def wmo_to_condition(code):
-    mapping = {
-        0: "Clear Sky ☀️", 1: "Mainly Clear 🌤️", 2: "Partly Cloudy ⛅", 3: "Overcast ☁️",
-        45: "Foggy 🌫️", 51: "Light Drizzle 🌧️", 61: "Slight Rain 🌦️", 63: "Moderate Rain 🌧️",
-        80: "Rain Showers 🌦️", 95: "Thunderstorm ⚡"
-    }
-    return mapping.get(code, "Fair / Variable")
+
+_star_ids = itertools.count()
+
+
+def score_to_stars_html(score_10):
+    # Half-up rounding (Python's round() would send 6.5 down and 7.5 up)
+    stars_val = math.floor(score_10 + 0.5) / 2
+    full_stars = int(stars_val)
+    has_half = (stars_val - full_stars) >= 0.5
+    empty_stars = 5 - full_stars - (1 if has_half else 0)
+
+    path = "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"
+    base_style = 'style="display:inline-block; vertical-align:-1px; margin-right:1px;"'
+    star_svg_full = f'<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" {base_style}><path d="{path}"/></svg>'
+    star_svg_empty = f'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" {base_style}><path d="{path}"/></svg>'
+
+    star_svg_half = ""
+    if has_half:
+        gid = f"half-star-{next(_star_ids)}"  # unique per star so ids are never duplicated
+        star_svg_half = (
+            f'<svg width="14" height="14" viewBox="0 0 24 24" {base_style}>'
+            f'<defs><linearGradient id="{gid}"><stop offset="50%" stop-color="currentColor"/>'
+            f'<stop offset="50%" stop-color="transparent"/></linearGradient></defs>'
+            f'<path fill="url(#{gid})" stroke="currentColor" stroke-width="1.5" d="{path}"/></svg>'
+        )
+
+    return (star_svg_full * full_stars) + star_svg_half + (star_svg_empty * empty_stars)
+
+
+# WMO weather interpretation codes as used by Open-Meteo
+WMO_CONDITIONS = {
+    0: ("Clear", "☀"), 1: ("Mainly Clear", "🌤"), 2: ("Partly Cloudy", "⛅"), 3: ("Overcast", "☁"),
+    45: ("Fog", "🌫"), 48: ("Rime Fog", "🌫"),
+    51: ("Light Drizzle", "🌧"), 53: ("Drizzle", "🌧"), 55: ("Heavy Drizzle", "🌧"),
+    56: ("Freezing Drizzle", "🌧"), 57: ("Freezing Drizzle", "🌧"),
+    61: ("Light Rain", "🌧"), 63: ("Rain", "🌧"), 65: ("Heavy Rain", "🌧"),
+    66: ("Freezing Rain", "🌧"), 67: ("Freezing Rain", "🌧"),
+    71: ("Light Snow", "❄"), 73: ("Snow", "❄"), 75: ("Heavy Snow", "❄"), 77: ("Snow Grains", "❄"),
+    80: ("Light Showers", "🌧"), 81: ("Showers", "🌧"), 82: ("Heavy Showers", "🌧"),
+    85: ("Snow Showers", "❄"), 86: ("Heavy Snow Showers", "❄"),
+    95: ("Thunder", "⚡"), 96: ("Thunder & Hail", "⚡"), 99: ("Thunder & Hail", "⚡"),
+}
+
+
+def wmo_to_monochrome_condition(code):
+    if code is None:
+        return "n/a"
+    name, icon = WMO_CONDITIONS.get(int(code), ("Unsettled", ""))
+    return f"{name} {icon}".strip()
+
+
+def wmo_icon(code):
+    if code is None:
+        return ""
+    return WMO_CONDITIONS.get(int(code), ("", ""))[1]
+
+
+# ---------------------------------------------------------------------------
+# Fetching
+# ---------------------------------------------------------------------------
+def get_json(url, params=None, retries=3):
+    last_err = None
+    for attempt in range(retries):
+        try:
+            res = requests.get(url, params=params, timeout=15)
+            res.raise_for_status()
+            return res.json()
+        except (requests.RequestException, ValueError) as err:
+            last_err = err
+            log.warning("Request failed (%s/%s): %s", attempt + 1, retries, err)
+            if attempt < retries - 1:
+                time.sleep(2 ** attempt)
+    raise RuntimeError(f"Request to {url} failed after {retries} attempts: {last_err}")
+
+
+class Series:
+    """Hourly Open-Meteo data, looked up by local time instead of list position."""
+
+    def __init__(self, hourly):
+        self.data = hourly
+        self.index = {t: i for i, t in enumerate(hourly.get("time", []))}
+
+    def get(self, var, when, window=2):
+        """Value at the local hour of `when`, or the nearest non-null hour within `window`."""
+        idx = self.index.get(when.strftime("%Y-%m-%dT%H:00"))
+        values = self.data.get(var)
+        if idx is None or values is None:
+            return None
+        for offset in sorted(range(-window, window + 1), key=abs):
+            j = idx + offset
+            if 0 <= j < len(values) and values[j] is not None:
+                return values[j]
+        return None
+
 
 def fetch_forecast():
-    marine_url = f"https://marine-api.open-meteo.com/v1/marine?latitude={LAT}&longitude={LON}&hourly=swell_wave_height,swell_wave_direction,swell_wave_period,sea_surface_temperature&length_unit=imperial&timezone=Europe%2FLondon&forecast_days=4"
-    weather_url = f"https://api.open-meteo.com/v1/forecast?latitude={LAT}&longitude={LON}&hourly=temperature_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,weathercode&daily=sunrise,sunset&timezone=Europe%2FLondon&forecast_days=4"
-    
-    marine = requests.get(marine_url, timeout=10).json()
-    weather = requests.get(weather_url, timeout=10).json()
-    return marine["hourly"], weather["hourly"], weather.get("daily", {})
+    marine = get_json("https://marine-api.open-meteo.com/v1/marine", params={
+        "latitude": LAT,
+        "longitude": LON,
+        "hourly": "swell_wave_height,swell_wave_direction,swell_wave_period,sea_surface_temperature",
+        "length_unit": "imperial",
+        "timezone": "Europe/London",
+        "forecast_days": 4,
+    })
+    weather = get_json("https://api.open-meteo.com/v1/forecast", params={
+        "latitude": LAT,
+        "longitude": LON,
+        "hourly": "temperature_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,weather_code",
+        "daily": "sunrise,sunset",
+        "wind_speed_unit": "mph",
+        "timezone": "Europe/London",
+        "forecast_days": 4,
+    })
+    for name, payload in (("marine", marine), ("weather", weather)):
+        if "hourly" not in payload:
+            raise RuntimeError(f"Open-Meteo {name} response had no hourly data: {payload.get('reason', payload)}")
+    return Series(marine["hourly"]), Series(weather["hourly"]), weather.get("daily", {})
 
-def fetch_live_ilfracombe_tides():
-    anchors = []
+
+def read_conditions(marine, weather, when):
+    """All conditions for one local hour, or None if the core values are missing."""
+    swell_ft = marine.get("swell_wave_height", when)
+    period = marine.get("swell_wave_period", when)
+    swell_dir = marine.get("swell_wave_direction", when)
+    wind = weather.get("wind_speed_10m", when)
+    wind_dir = weather.get("wind_direction_10m", when)
+    if None in (swell_ft, period, swell_dir, wind, wind_dir):
+        return None
+    gust = weather.get("wind_gusts_10m", when)
+    return {
+        "swell_ft": swell_ft,
+        "period": period,
+        "swell_dir": swell_dir,
+        "wind": wind,
+        "gust": max(gust, wind) if gust is not None else wind,
+        "wind_dir": wind_dir,
+        "air_temp": weather.get("temperature_2m", when),
+        "code": weather.get("weather_code", when, window=0),
+        "water_temp": marine.get("sea_surface_temperature", when),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Sun times
+# ---------------------------------------------------------------------------
+def solar_times(day, zenith):
+    """Morning and evening time (UK local) the sun crosses `zenith` degrees (NOAA approximation)."""
+    n = day.timetuple().tm_yday
+    g = 2 * math.pi / 365 * (n - 1)
+    eqtime = 229.18 * (0.000075 + 0.001868 * math.cos(g) - 0.032077 * math.sin(g)
+                       - 0.014615 * math.cos(2 * g) - 0.040849 * math.sin(2 * g))
+    decl = (0.006918 - 0.399912 * math.cos(g) + 0.070257 * math.sin(g)
+            - 0.006758 * math.cos(2 * g) + 0.000907 * math.sin(2 * g)
+            - 0.002697 * math.cos(3 * g) + 0.00148 * math.sin(3 * g))
+    lat = math.radians(LAT)
+    cos_ha = math.cos(math.radians(zenith)) / (math.cos(lat) * math.cos(decl)) - math.tan(lat) * math.tan(decl)
+    if abs(cos_ha) > 1:
+        return None, None
+    ha = math.degrees(math.acos(cos_ha))
+    base = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+    rise = base + timedelta(minutes=720 - 4 * (LON + ha) - eqtime)
+    sett = base + timedelta(minutes=720 - 4 * (LON - ha) - eqtime)
+    return rise.astimezone(UK_TZ), sett.astimezone(UK_TZ)
+
+
+def get_sun_times(daily, day):
+    """Sunrise/sunset from Open-Meteo (already local time) with a calculated fallback.
+    First and last light are civil twilight (sun 6 degrees below the horizon)."""
+
+    def from_api(key):
+        try:
+            idx = daily["time"].index(day.isoformat())
+            return datetime.fromisoformat(daily[key][idx]).strftime("%H:%M")
+        except (KeyError, ValueError, IndexError, TypeError):
+            return None
+
+    def fmt(dt):
+        return dt.strftime("%H:%M") if dt else None
+
+    calc_rise, calc_set = solar_times(day, 90.833)
+    dawn, dusk = solar_times(day, 96.0)
+    sunrise = from_api("sunrise") or fmt(calc_rise)
+    sunset = from_api("sunset") or fmt(calc_set)
+    first_light = fmt(dawn)
+    last_light = fmt(dusk)
+    if not all((sunrise, sunset, first_light, last_light)):
+        raise RuntimeError("Could not determine sun times")
+    return {"sunrise": sunrise, "sunset": sunset, "first_light": first_light, "last_light": last_light}
+
+
+# ---------------------------------------------------------------------------
+# Tides
+# ---------------------------------------------------------------------------
+def _parse_tide_readings(items):
+    by_measure = {}
+    for it in items:
+        try:
+            raw = it["value"]
+            if isinstance(raw, list):
+                raw = raw[0]
+            val = float(raw)
+            dt = datetime.fromisoformat(it["dateTime"].replace("Z", "+00:00"))
+        except (KeyError, TypeError, ValueError, IndexError):
+            continue
+        by_measure.setdefault(str(it.get("measure", "")), {})[dt] = val
+    level = {m: r for m, r in by_measure.items() if "level" in m.lower()} or by_measure
+    if not level:
+        return []
+    best = max(level.values(), key=len)
+    return sorted(best.items())
+
+
+def detect_extremes(readings, window_min=150):
+    """High and low water from time-sorted (datetime, level) readings.
+    Plateaus are collapsed to their midpoint and the edges of the data are ignored."""
+    if len(readings) < 8:
+        return []
+    margin = timedelta(minutes=window_min)
+    start, end = readings[0][0], readings[-1][0]
+
+    cands = []
+    for t, v in readings:
+        if t - start < margin or end - t < margin:
+            continue
+        window = [x for tt, x in readings if abs(tt - t) <= margin]
+        if max(window) - min(window) < 1.0:
+            continue
+        if v >= max(window):
+            cands.append((t, v, "High"))
+        elif v <= min(window):
+            cands.append((t, v, "Low"))
+
+    groups = []
+    for c in cands:
+        if groups and groups[-1][-1][2] == c[2] and c[0] - groups[-1][-1][0] <= timedelta(minutes=90):
+            groups[-1].append(c)
+        else:
+            groups.append([c])
+
+    extremes = []
+    for g in groups:
+        t0, t1 = g[0][0], g[-1][0]
+        extremes.append({"dt": t0 + (t1 - t0) / 2, "type": g[0][2], "val": g[0][1]})
+
+    cleaned = []
+    for e in extremes:
+        if cleaned and cleaned[-1]["type"] == e["type"]:
+            pick = max if e["type"] == "High" else min
+            cleaned[-1] = pick(cleaned[-1], e, key=lambda x: x["val"])
+        else:
+            cleaned.append(e)
+    return cleaned
+
+
+def project_extremes(extremes, until):
+    """Extend observed tides forward using the intervals seen in the last cycle."""
+    lh, hl = [], []
+    for a, b in zip(extremes, extremes[1:]):
+        mins = (b["dt"] - a["dt"]).total_seconds() / 60
+        if 300 <= mins <= 450:
+            (lh if a["type"] == "Low" else hl).append(mins)
+
+    def avg(values):
+        return sum(values[-2:]) / len(values[-2:]) if values else HALF_TIDE_MIN
+
+    step = {"Low": avg(lh), "High": avg(hl)}  # time from this type to the next extreme
+    out = [dict(e, projected=False) for e in extremes]
+    while out[-1]["dt"] < until:
+        last = out[-1]
+        nxt_type = "Low" if last["type"] == "High" else "High"
+        prev_same = out[-2]["val"] if len(out) >= 2 else last["val"]
+        out.append({
+            "dt": last["dt"] + timedelta(minutes=step[last["type"]]),
+            "type": nxt_type,
+            "val": prev_same,
+            "projected": True,
+        })
+    return out
+
+
+def fetch_tide_extremes(now):
+    """Recent observed highs and lows from the EA gauge, projected forward. Empty list on failure."""
+    since = (now.astimezone(timezone.utc) - timedelta(hours=36)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    url = f"https://environment.data.gov.uk/flood-monitoring/id/stations/{EA_STATION_ID}/readings"
     try:
-        url = "https://environment.data.gov.uk/flood-monitoring/id/stations/E71739/readings?today&_sorted"
-        res = requests.get(url, timeout=10)
-        if res.status_code == 200:
-            items = res.json().get("items", [])
-            if len(items) > 4:
-                readings = []
-                for it in items:
-                    dt_utc = datetime.fromisoformat(it["dateTime"].replace("Z", "+00:00"))
-                    dt_local = dt_utc.astimezone(timezone(timedelta(hours=1)))
-                    val = round(it["value"] + 4.8, 1)
-                    readings.append((dt_local, val))
-                
-                for i in range(1, len(readings) - 1):
-                    t_curr, v_curr = readings[i]
-                    v_prev = readings[i - 1][1]
-                    v_next = readings[i + 1][1]
-                    
-                    is_peak = v_curr >= v_prev and v_curr >= v_next
-                    is_trough = v_curr <= v_prev and v_curr <= v_next
-                    
-                    if is_peak or is_trough:
-                        t_type = "High Tide" if is_peak else "Low Tide"
-                        curr_mins = t_curr.hour * 60 + t_curr.minute
-                        
-                        if not anchors or (curr_mins - anchors[-1]["mins"] >= 240):
-                            anchors.append({
-                                "time": t_curr.strftime("%H:%M"),
-                                "type": t_type,
-                                "val": v_curr,
-                                "mins": curr_mins
-                            })
-    except Exception:
-        pass
+        items = get_json(url, params={"since": since, "_limit": 2000}).get("items", [])
+        extremes = detect_extremes(_parse_tide_readings(items))
+        if len(extremes) < 2:
+            raise ValueError(f"only {len(extremes)} tide extremes found in {len(items)} readings")
+        return project_extremes(extremes, now.astimezone(timezone.utc) + timedelta(hours=30))
+    except Exception as err:
+        log.warning("Tide data unavailable: %s", err)
+        return []
 
-    if len(anchors) < 2:
-        anchors = [
-            {"time": "03:50", "type": "High Tide", "val": 8.1, "mins": 3 * 60 + 50},
-            {"time": "09:53", "type": "Low Tide", "val": 2.1, "mins": 9 * 60 + 53},
-            {"time": "16:11", "type": "High Tide", "val": 8.2, "mins": 16 * 60 + 11},
-            {"time": "22:18", "type": "Low Tide", "val": 2.1, "mins": 22 * 60 + 18}
-        ]
 
-    full_sequence = []
-    for i in range(len(anchors)):
-        curr = anchors[i]
-        full_sequence.append(curr)
-
-        if i < len(anchors) - 1:
-            nxt = anchors[i + 1]
-            mid_mins = (curr["mins"] + nxt["mins"]) // 2
-            mid_h = (mid_mins // 60) % 24
-            mid_m = mid_mins % 60
-            mid_val = round((curr["val"] + nxt["val"]) / 2, 1)
-            mid_type = "Mid Pushing" if nxt["val"] > curr["val"] else "Mid Dropping"
-            
-            full_sequence.append({
-                "time": f"{mid_h:02d}:{mid_m:02d}",
-                "type": mid_type,
-                "val": mid_val,
-                "mins": mid_mins
+def tide_timeline_for_day(extremes, day, start_min, end_min):
+    """Highs, lows and the midpoints between them that fall on `day` within the window."""
+    seq = []
+    for i, e in enumerate(extremes):
+        seq.append({"dt": e["dt"], "type": e["type"]})
+        if i + 1 < len(extremes):
+            nxt = extremes[i + 1]
+            seq.append({
+                "dt": e["dt"] + (nxt["dt"] - e["dt"]) / 2,
+                "type": "Mid Pushing" if e["type"] == "Low" else "Mid Dropping",
             })
 
-    filtered_timeline = []
-    for item in sorted(full_sequence, key=lambda x: x["mins"]):
-        if 360 <= item["mins"] <= 1320:
-            filtered_timeline.append({
-                "time": format_12hr(item["time"]),
-                "type": item["type"],
-                "height": f"{item['val']}m"
-            })
+    arrows = {"Low": "↓", "High": "↑", "Mid Pushing": "↗", "Mid Dropping": "↘"}
+    tide_data = []
+    for item in seq:
+        local = item["dt"].astimezone(UK_TZ)
+        mins = local.hour * 60 + local.minute
+        if local.date() != day or not (start_min <= mins <= end_min):
+            continue
+        raw = local.strftime("%H:%M")
+        tide_data.append({"time": format_12hr(raw), "raw_time": raw, "arrow": arrows[item["type"]], "mins": mins})
+    return sorted(tide_data, key=lambda x: x["mins"])
 
-    return filtered_timeline
 
-def angle_in_range(angle, start, end):
-    if start <= end:
-        return start <= angle <= end
-    return angle >= start or angle <= end
+# ---------------------------------------------------------------------------
+# Spot commentary
+# ---------------------------------------------------------------------------
+SPOTS = [
+    "Baggy Point (Croyde North)",
+    "Down End (Croyde South)",
+    "Putsborough",
+    "Saunton Sands",
+    "Woolacombe",
+]
 
-def get_wind_description(wind_mph, wind_dir):
-    if 110 <= wind_dir <= 190:
-        alignment = "offshore"
-    elif 270 <= wind_dir <= 340:
-        alignment = "onshore"
+
+def _wind_state(alignment, wind_mph):
+    if wind_mph < LIGHT_WIND_MPH:
+        return "light"
+    if alignment == "Offshore":
+        return "offshore"
+    if alignment == "Onshore":
+        return "onshore_strong" if wind_mph >= 12 else "onshore_light"
+    return "cross"
+
+
+def _spot_result(score, notes):
+    score_10 = round(max(0, min(10, score)), 1)
+    return {"score_10": score_10, "stars_html": score_to_stars_html(score_10), "text": " ".join(notes)}
+
+
+def _wind_effect(state, adjustments, sentences, notes):
+    if state in sentences:
+        notes.append(sentences[state])
+    return adjustments.get(state, 0.0)
+
+
+def generate_spot_commentary(swell_ft, swell_dir, period, wind_mph, wind_dir):
+    if breaking_height_ft(swell_ft, period, swell_dir) < 1.0:
+        return {name: _spot_result(1.0, ["Practically flat, nothing worth paddling out for."]) for name in SPOTS}
+
+    state = _wind_state(get_wind_alignment(wind_dir), wind_mph)
+
+    period_adj, period_note = 0.0, []
+    if period < 7:
+        period_adj = -1.0
+        period_note = ["Short-period windswell is limiting the power."]
+    elif period >= 11:
+        period_adj = 0.5
+
+    commentary = {}
+
+    # 1. Baggy Point (Croyde North)
+    score, notes = 6.0 + period_adj, []
+    if 260 <= swell_dir <= 310:
+        notes.append("The NW swell angle is wrapping cleanly around the point, setting up quality lefts.")
+        score += 1.5
     else:
-        alignment = "cross-shore"
+        notes.append("Swell direction is a bit straight/west, making it sectiony.")
+        score -= 1.0
+    score += _wind_effect(
+        state,
+        {"offshore": 2.0, "light": 0.5, "onshore_light": -1.0, "onshore_strong": -2.5},
+        {
+            "offshore": "Offshore winds are grooming clean, hollow faces.",
+            "light": "Light winds are keeping the faces clean.",
+            "onshore_light": "A light onshore breeze is adding some texture.",
+            "onshore_strong": "Onshore winds are blowing out the faces.",
+        },
+        notes,
+    )
+    commentary[SPOTS[0]] = _spot_result(score, notes + period_note)
 
-    if wind_mph < 6:
-        intensity = "light"
-    elif wind_mph < 14:
-        intensity = "moderate"
-    elif wind_mph < 22:
-        intensity = "brisk"
+    # 2. Down End (Croyde South)
+    score, notes = 6.5 + period_adj, []
+    if swell_ft <= 4.0:
+        notes.append("Providing playful, spilling left and right corners with manageable entry.")
+        score += 1.5
     else:
-        intensity = "howling"
+        notes.append("Heavy, draining sections on lower stages requiring quick positioning.")
+        score -= 1.5
+    score += _wind_effect(
+        state,
+        {"offshore": 1.5, "light": 0.5, "onshore_light": -0.8, "onshore_strong": -2.0},
+        {
+            "offshore": "Clean conditions helping sections peel nicely.",
+            "light": "Light winds are keeping the sections clean.",
+            "onshore_light": "A light onshore is adding some chop.",
+            "onshore_strong": "Choppy and disorganized due to onshore texture.",
+        },
+        notes,
+    )
+    commentary[SPOTS[1]] = _spot_result(score, notes + period_note)
 
-    if intensity == "light" and alignment != "offshore":
-        return "light & variable"
-    
-    return f"{intensity} {alignment}"
+    # 3. Putsborough (Baggy Point shelters it from northerly winds)
+    score, notes = 6.0 + period_adj, []
+    if in_range(wind_dir, 310, 20) and state != "light":
+        notes.append("Baggy Point is sheltering the beach from the northerly wind, keeping the surface clean.")
+        score += 2.5
+    elif state == "light":
+        notes.append("Light winds are keeping the surface clean.")
+        score += 0.5
+    elif state == "offshore":
+        notes.append("Offshore winds are keeping the surface clean.")
+        score += 1.5
+    elif state == "onshore_strong":
+        notes.append("Exposed to the onshore wind, so the surface is rough.")
+        score -= 2.0
+    else:
+        notes.append("Exposed to some wind chop.")
+        score -= 1.0
+    if swell_ft >= 3.0:
+        notes.append("Rolling shoulders peeling down the bank.")
+        score += 1.0
+    else:
+        notes.append("Waves are feeling soft and slow right now.")
+        score -= 1.0
+    commentary[SPOTS[2]] = _spot_result(score, notes + period_note)
 
-def score_spots(swell_ft, swell_dir, period, wind_mph, wind_dir, tide_stage="mid_push"):
-    scores = {}
+    # 4. Saunton Sands
+    score, notes = 6.5 + period_adj, []
+    if swell_ft <= 3.0:
+        notes.append("Waves are currently slow and peely; great for longboards or high-volume cruisers.")
+        score -= 0.5
+    else:
+        notes.append("The current swell has enough push to make the long peelers fun.")
+        score += 1.5
+    score += _wind_effect(
+        state,
+        {"offshore": 1.5, "light": 0.5, "onshore_light": -0.5, "onshore_strong": -1.5},
+        {
+            "offshore": "Clean offshore lines making long rides very inviting.",
+            "light": "Light winds leaving the surface clean for long rides.",
+            "onshore_light": "A light onshore is roughing up the surface.",
+            "onshore_strong": "Choppy surface making long paddles fatiguing.",
+        },
+        notes,
+    )
+    commentary[SPOTS[3]] = _spot_result(score, notes + period_note)
 
-    # Croyde
-    croyde = 5.0
-    if angle_in_range(swell_dir, 260, 315): croyde += 2.0
-    elif angle_in_range(swell_dir, 230, 260): croyde -= 1.0
-    if angle_in_range(wind_dir, 45, 135) or wind_mph < 7: croyde += 2.5
-    elif angle_in_range(wind_dir, 180, 290) and wind_mph > 14: croyde -= 3.5
-    if 2.0 <= swell_ft <= 5.5 and period >= 10: croyde += 1.5
-    elif swell_ft > 6.5: croyde -= 3.0
-    if tide_stage in ["low", "mid_push"]: croyde += 1.0
-    elif tide_stage == "high": croyde -= 2.5
-    scores["Croyde"] = round(max(0, min(10, croyde)), 1)
+    # 5. Woolacombe
+    score, notes = 6.0 + period_adj, []
+    if swell_ft <= 4.0 and state in ("offshore", "light"):
+        notes.append("Clean, punchy peaky waves with fun left and right corners.")
+        score += 2.0
+    else:
+        notes.append("Conditions are currently shifting or walled-up across the banks.")
+        score -= 1.0
+    commentary[SPOTS[4]] = _spot_result(score, notes + period_note)
 
-    # Putsborough
-    puts = 4.5
-    if angle_in_range(swell_dir, 270, 330): puts += 2.0
-    elif swell_dir < 250: puts -= 2.0
-    if angle_in_range(wind_dir, 140, 235): puts += 3.0
-    elif angle_in_range(wind_dir, 45, 135): puts += 2.0
-    if swell_ft >= 3.5: puts += 1.5
-    else: puts -= 2.0
-    scores["Putsborough"] = round(max(0, min(10, puts)), 1)
+    return commentary
 
-    # Saunton
-    saunton = 5.0
-    if angle_in_range(swell_dir, 235, 305): saunton += 1.5
-    if angle_in_range(wind_dir, 45, 135) or wind_mph < 8: saunton += 2.5
-    elif swell_ft >= 5.5: saunton += 2.5
-    scores["Saunton"] = round(max(0, min(10, saunton)), 1)
 
-    # Woolacombe
-    wooly = 5.0
-    if angle_in_range(swell_dir, 225, 320): wooly += 1.5
-    if angle_in_range(wind_dir, 45, 125) or wind_mph < 8: wooly += 2.5
-    elif wind_mph > 16: wooly -= 3.0
-    if 2.5 <= swell_ft <= 6.0: wooly += 1.5
-    scores["Woolacombe"] = round(max(0, min(10, wooly)), 1)
+# ---------------------------------------------------------------------------
+# Extended forecast
+# ---------------------------------------------------------------------------
+DAY_SLOT_HOURS = {0: [7, 10, 13, 16, 19], 1: [7, 10, 13, 16, 19], 2: [7, 11, 15]}
 
-    return scores
 
-def build_extended_forecast(marine_h, weather_h):
+def build_extended_forecast(marine, weather, now):
     days_data = []
-    now_uk = get_uk_time()
-    
-    for day_offset in range(0, 3):  # Today, Tomorrow, Day +2
-        target_date = now_uk + timedelta(days=day_offset)
-        date_str = target_date.strftime("%A, %d %b")
+    for day_offset in range(3):
+        day = (now + timedelta(days=day_offset)).date()
+        date_str = day.strftime("%A, %d %b")
         if day_offset == 0:
             date_str += " (Today)"
-        
+
         slots = []
-        if day_offset == 0:
-            # Today: 3-hourly slots from 7am to 19:00
-            hours_to_check = [7, 10, 13, 16, 19]
-            for h in hours_to_check:
-                idx = (day_offset * 24) + h
-                if idx < len(marine_h["swell_wave_height"]):
-                    s_ht = round(marine_h["swell_wave_height"][idx], 1)
-                    s_pd = math.ceil(marine_h["swell_wave_period"][idx])
-                    s_dir = round(marine_h["swell_wave_direction"][idx])
-                    w_spd = round(weather_h["wind_speed_10m"][idx])
-                    w_gust = round(weather_h["wind_gusts_10m"][idx]) if "wind_gusts_10m" in weather_h else w_spd
-                    w_dir = round(weather_h["wind_direction_10m"][idx])
-                    air_t = round(weather_h["temperature_2m"][idx])
-                    wmo_c = weather_h["weathercode"][idx]
-                    
-                    surf_r, surf_d = calculate_projected_surf(s_ht, s_pd, s_dir)
-                    wind_desc = get_wind_description(w_spd, w_dir)
-                    h_label = f"{h}am" if h < 12 else ("12pm" if h == 12 else f"{h-12}pm")
-                    
-                    # Mini icon approximation based on WMO code
-                    icon = "☀️" if wmo_c in [0, 1] else ("⛅" if wmo_c == 2 else "☁️")
-                    if wmo_c in [51, 61, 63, 80]: icon = "🌧️"
+        for h in DAY_SLOT_HOURS[day_offset]:
+            if day_offset == 0 and h < now.hour:
+                continue  # already in the past
+            when = datetime(day.year, day.month, day.day, h)
+            c = read_conditions(marine, weather, when)
+            if c is None:
+                continue
 
-                    slots.append({
-                        "label": h_label,
-                        "sub_info": f"{icon} {air_t}°C",
-                        "swell": f"{s_ht}ft @ {s_pd}s",
-                        "swell_dir": f"{s_dir}°",
-                        "swell_deg": s_dir,
-                        "surf_range": surf_r,
-                        "surf_desc": surf_d,
-                        "wind_speed": f"{w_spd} mph",
-                        "wind_gust": f"G {w_gust} mph",
-                        "wind_desc": wind_desc,
-                        "wind_dir": w_dir
-                    })
-        elif day_offset == 1:
-            # Tomorrow: 3-hourly slots from 7am to 19:00
-            hours_to_check = [7, 10, 13, 16, 19]
-            for h in hours_to_check:
-                idx = (day_offset * 24) + h
-                if idx < len(marine_h["swell_wave_height"]):
-                    s_ht = round(marine_h["swell_wave_height"][idx], 1)
-                    s_pd = math.ceil(marine_h["swell_wave_period"][idx])
-                    s_dir = round(marine_h["swell_wave_direction"][idx])
-                    w_spd = round(weather_h["wind_speed_10m"][idx])
-                    w_gust = round(weather_h["wind_gusts_10m"][idx]) if "wind_gusts_10m" in weather_h else w_spd
-                    w_dir = round(weather_h["wind_direction_10m"][idx])
-                    air_t = round(weather_h["temperature_2m"][idx])
-                    wmo_c = weather_h["weathercode"][idx]
-                    
-                    surf_r, surf_d = calculate_projected_surf(s_ht, s_pd, s_dir)
-                    wind_desc = get_wind_description(w_spd, w_dir)
-                    h_label = f"{h}am" if h < 12 else ("12pm" if h == 12 else f"{h-12}pm")
-                    icon = "☀️" if wmo_c in [0, 1] else ("⛅" if wmo_c == 2 else "☁️")
-                    if wmo_c in [51, 61, 63, 80]: icon = "🌧️"
+            surf_r, surf_d = calculate_projected_surf(
+                c["swell_ft"], c["period"], c["swell_dir"], c["wind"], c["wind_dir"])
+            icon = wmo_icon(c["code"])
+            temp = f"{round(c['air_temp'])}°C" if c["air_temp"] is not None else ""
+            s_dir = round(c["swell_dir"])
 
-                    slots.append({
-                        "label": h_label,
-                        "sub_info": f"{icon} {air_t}°C",
-                        "swell": f"{s_ht}ft @ {s_pd}s",
-                        "swell_dir": f"{s_dir}°",
-                        "swell_deg": s_dir,
-                        "surf_range": surf_r,
-                        "surf_desc": surf_d,
-                        "wind_speed": f"{w_spd} mph",
-                        "wind_gust": f"G {w_gust} mph",
-                        "wind_desc": wind_desc,
-                        "wind_dir": w_dir
-                    })
-        else:
-            # Day +2: Block summaries (7-11am, 11am-3pm, 3-7pm)
-            block_definitions = [
-                ("7–11am", [7, 8, 9, 10]),
-                ("11am–3pm", [11, 12, 13, 14]),
-                ("3–7pm", [15, 16, 17, 18])
-            ]
-            
-            for b_name, b_hours in block_definitions:
-                block_hts, block_pds, block_dirs, block_spds, block_gusts, block_wdirs, block_temps = [], [], [], [], [], [], []
-                for h in b_hours:
-                    idx = (day_offset * 24) + h
-                    if idx < len(marine_h["swell_wave_height"]):
-                        block_hts.append(marine_h["swell_wave_height"][idx])
-                        block_pds.append(marine_h["swell_wave_period"][idx])
-                        block_dirs.append(marine_h["swell_wave_direction"][idx])
-                        block_spds.append(weather_h["wind_speed_10m"][idx])
-                        block_gusts.append(weather_h["wind_gusts_10m"][idx] if "wind_gusts_10m" in weather_h else weather_h["wind_speed_10m"][idx])
-                        block_wdirs.append(weather_h["wind_direction_10m"][idx])
-                        block_temps.append(weather_h["temperature_2m"][idx])
-                
-                if block_hts:
-                    avg_ht = round(sum(block_hts) / len(block_hts), 1)
-                    avg_pd = math.ceil(sum(block_pds) / len(block_pds))
-                    avg_dir = round(sum(block_dirs) / len(block_dirs))
-                    avg_spd = round(sum(block_spds) / len(block_spds))
-                    avg_gst = round(sum(block_gusts) / len(block_gusts))
-                    avg_wdir = round(sum(block_wdirs) / len(block_wdirs))
-                    avg_temp = round(sum(block_temps) / len(block_temps))
-                    
-                    surf_r, surf_d = calculate_projected_surf(avg_ht, avg_pd, avg_dir)
-                    wind_desc = get_wind_description(avg_spd, avg_wdir)
+            slots.append({
+                "label": format_12hr(f"{h:02d}:00"),
+                "sub_info": f"{icon} {temp}".strip(),
+                "swell": f"{round(c['swell_ft'], 1)}ft @ {round(c['period'])}s",
+                "swell_meta": f"{s_dir}° ({wave_power_kw(c['swell_ft'], c['period'])} kW/m)",
+                "swell_deg": s_dir,
+                "surf_range": surf_r,
+                "surf_desc": surf_d,
+                "wind_val": f"{round(c['wind'])}–{round(c['gust'])}",
+                "wind_desc": get_wind_alignment(c["wind_dir"]),
+                "wind_dir": round(c["wind_dir"]),
+            })
 
-                    slots.append({
-                        "label": b_name,
-                        "sub_info": f"⛅ {avg_temp}°C",
-                        "swell": f"{avg_ht}ft @ {avg_pd}s",
-                        "swell_dir": f"{avg_dir}°",
-                        "swell_deg": avg_dir,
-                        "surf_range": surf_r,
-                        "surf_desc": surf_d,
-                        "wind_speed": f"{avg_spd} mph",
-                        "wind_gust": f"G {avg_gst} mph",
-                        "wind_desc": wind_desc,
-                        "wind_dir": avg_wdir
-                    })
+        days_data.append({"date": date_str, "slots": slots})
 
-        days_data.append({
-            "date": date_str,
-            "slots": slots
-        })
-        
     return days_data
 
-def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_env, scores, best_spot, extended_forecast, update_timestamp):
-    os.makedirs("dist", exist_ok=True)
-    
-    wind_comp, wind_deg = deg_to_compass(wind_data['dir'])
-    wind_desc_live = get_wind_description(wind_data['speed'], wind_data['dir'])
 
-    tide_html_rows = ""
+def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_env, spot_commentary, extended_forecast, update_timestamp):
+    os.makedirs("dist", exist_ok=True)
+    for logo in LOGO_FILES:
+        src = next((p for p in (SCRIPT_DIR / logo, Path(logo)) if p.exists()), None)
+        if src:
+            shutil.copyfile(src, Path("dist") / logo)
+        else:
+            log.warning("%s not found, the logo will be missing from dist/", logo)
+
+    wind_alignment_live = get_wind_alignment(wind_data['dir'])
+
+    # First/Last Light (Twilight) calculation or estimation
+    def subtract_mins(t_str, mins):
+        m = time_to_mins(t_str) - mins
+        return f"{(m // 60) % 24:02d}:{m % 60:02d}"
+
+    def add_mins(t_str, mins):
+        m = time_to_mins(t_str) + mins
+        return f"{(m // 60) % 24:02d}:{m % 60:02d}"
+
+    first_light = weather_env.get('first_light') or subtract_mins(weather_env['sunrise'], 45)
+    last_light = weather_env.get('last_light') or add_mins(weather_env['sunset'], 45)
+
+    timeline_events = [
+        {"time": weather_env['sunrise'], "label": f"Sunrise {format_12hr(weather_env['sunrise'])}", "type": "sun", "mins": time_to_mins(weather_env['sunrise'])}
+    ]
     for t in tide_timeline:
-        tide_html_rows += f"""
-        <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-bottom: 1px solid #e2e8f0; border-radius: 6px; margin-bottom: 4px;">
-          <span style="font-size: 14px; font-weight: 500;">{t['time']}</span>
-          <span style="font-size: 14px; font-weight: 600; color: #334155;">{t['type']}</span>
-          <span style="font-size: 14px; font-weight: 700;">{t['height']}</span>
+        timeline_events.append({
+            "time": t['raw_time'],
+            "label": f"{t['time']} {t['arrow']}",
+            "type": "tide",
+            "mins": time_to_mins(t['raw_time'])
+        })
+    timeline_events.extend([
+        {"time": weather_env['sunset'], "label": f"Sunset {format_12hr(weather_env['sunset'])}", "type": "sun", "mins": time_to_mins(weather_env['sunset'])}
+    ])
+
+    timeline_events = sorted(timeline_events, key=lambda x: x['mins'])
+
+    timeline_nodes_html = ""
+    for ev in timeline_events:
+        node_color = "var(--text-main)" if ev['type'] == 'tide' else "var(--text-muted)"
+        font_w = "800" if ev['type'] == 'tide' else "600"
+        timeline_nodes_html += f"""
+        <div style="flex: 1; text-align: center; position: relative; padding: 4px 2px;">
+          <div style="font-size: 11px; font-weight: {font_w}; color: {node_color}; white-space: nowrap;">{ev['label']}</div>
+        </div>
+        """
+
+    if not tide_timeline:
+        timeline_nodes_html += """
+        <div style="flex: 1; text-align: center; padding: 4px 2px;">
+          <div style="font-size: 11px; font-weight: 600; color: var(--text-muted);">Tide data unavailable</div>
         </div>
         """
 
@@ -388,21 +736,21 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
             slots_html += f"""
             <div class="forecast-grid forecast-row">
               <div style="display: flex; flex-direction: column; line-height: 1.2;">
-                <span style="font-weight: 600; color: #475569;">{s['label']}</span>
-                <span style="font-size: 11px; color: #94a3b8; font-weight: 500;">{s['sub_info']}</span>
+                <span style="font-weight: 600; color: var(--text-main);">{s['label']}</span>
+                <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">{s['sub_info']}</span>
               </div>
               <div style="display: flex; flex-direction: column; line-height: 1.2;">
-                <span style="font-weight: 700; color: #0f172a;">{s['swell']}</span>
-                <span style="font-size: 11px; color: #94a3b8; font-weight: 500;">{s['swell_dir']} <span class="arrow" style="--deg: {s['swell_deg']}deg; font-size: 11px;">↓</span></span>
+                <span style="font-weight: 700; color: var(--text-main);">{s['swell']}</span>
+                <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">{s['swell_meta']} <span class="arrow" style="--deg: {s['swell_deg']}deg; font-size: 11px;">↓</span></span>
               </div>
               <div style="display: flex; flex-direction: column; line-height: 1.2;">
-                <span style="font-weight: 700; color: #0f172a;">{s['surf_range']}</span>
-                <span style="font-size: 11px; color: #64748b; font-weight: 500;">{s['surf_desc']}</span>
+                <span style="font-weight: 700; color: var(--text-main);">{s['surf_range']}</span>
+                <span style="font-size: 11px; color: var(--text-secondary); font-weight: 500;">{s['surf_desc']}</span>
               </div>
               <div style="display: flex; align-items: center; justify-content: flex-end; gap: 8px;">
                 <div style="display: flex; flex-direction: column; text-align: right; line-height: 1.2;">
-                  <span style="font-weight: 700; color: #0f172a;">{s['wind_speed']} <span style="font-weight: 600; color: #64748b; font-size: 11px;">({s['wind_gust']})</span></span>
-                  <span style="font-size: 11px; color: #64748b; font-weight: 400;">{s['wind_desc']}</span>
+                  <span style="font-weight: 700; color: var(--text-main);">{s['wind_val']}</span>
+                  <span style="font-size: 11px; color: var(--text-secondary); font-weight: 400;">{s['wind_desc']}</span>
                 </div>
                 <span class="arrow-lg" style="--deg: {s['wind_dir']}deg;">↓</span>
               </div>
@@ -410,7 +758,7 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
             """
         forecast_html += f"""
         <div style="margin-bottom: 18px;">
-          <h2 style="font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: #64748b; margin-bottom: 6px; border-bottom: 1.5px solid #cbd5e1; padding-bottom: 4px;">{day['date']}</h2>
+          <h2 style="font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: var(--text-muted); margin-bottom: 6px; border-bottom: 1.5px solid var(--border-color); padding-bottom: 4px;">{day['date']}</h2>
           <div class="forecast-grid forecast-header">
             <span>Time</span>
             <span>Swell</span>
@@ -421,167 +769,131 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
         </div>
         """
 
-    html = f"""<!DOCTYPE html>
-<html lang="en">
+    sorted_spots = sorted(spot_commentary.items(), key=lambda x: x[1]['score_10'], reverse=True)
+
+    commentary_html = ""
+    for spot, data in sorted_spots:
+        commentary_html += f"""
+        <div style="padding: 12px 0; border-bottom: 1px solid var(--border-color);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <strong style="font-size: 15px; color: var(--text-main);">{spot}</strong>
+            <span style="color: var(--text-main); line-height: 1;">{data['stars_html']}</span>
+          </div>
+          <p style="margin: 0; font-size: 13px; color: var(--text-secondary); line-height: 1.4;">{data['text']}</p>
+        </div>
+        """
+
+    shared_css = """
+  :root {
+    --bg-color: #f8fafc;
+    --card-bg: #ffffff;
+    --text-main: #0f172a;
+    --text-secondary: #334155;
+    --text-muted: #64748b;
+    --border-color: #e2e8f0;
+    --shadow-color: #0f172a;
+  }
+  html[data-theme="dark"] {
+    --bg-color: #000000;
+    --card-bg: #121212;
+    --text-main: #f8fafc;
+    --text-secondary: #cbd5e1;
+    --text-muted: #94a3b8;
+    --border-color: #27272a;
+    --shadow-color: #27272a;
+  }
+  * { box-sizing: border-box; }
+  body { 
+    font-family: 'DM Sans', -apple-system, sans-serif; 
+    background: var(--bg-color); 
+    color: var(--text-main); 
+    margin: 0; 
+    padding: 16px; 
+    -webkit-font-smoothing: antialiased;
+    transition: background-color 0.2s ease, color 0.2s ease;
+  }
+  .container { max-width: 650px; margin: 0 auto; }
+  .top-bar { display: flex; justify-content: flex-end; align-items: center; margin-bottom: 4px; }
+  .theme-switch-wrapper { display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); }
+  .theme-switch { position: relative; display: inline-block; width: 40px; height: 22px; }
+  .theme-switch input { opacity: 0; width: 0; height: 0; }
+  .slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: #cbd5e1; transition: 0.2s; border-radius: 22px; border: 1.5px solid var(--text-main); }
+  .slider:before { position: absolute; content: ""; height: 14px; width: 14px; left: 3px; bottom: 2.5px; background-color: #0f172a; transition: 0.2s; border-radius: 50%; }
+  input:checked + .slider { background-color: #27272a; }
+  input:checked + .slider:before { transform: translateX(17px); background-color: #f8fafc; }
+  .logo-container { text-align: center; padding: 0; margin-bottom: 10px; }
+  .logo-container img { width: 100%; max-height: 95px; object-fit: contain; margin: 0 auto; }
+  .logo-light { display: block; }
+  .logo-dark { display: none; }
+  html[data-theme="dark"] .logo-light { display: none; }
+  html[data-theme="dark"] .logo-dark { display: block; }
+  .card { background: var(--card-bg); border: 2px solid var(--text-main); border-radius: 12px; padding: 16px 20px; margin-bottom: 16px; box-shadow: 4px 4px 0px var(--shadow-color); }
+  h1 { font-size: 14px; margin-top: 0; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 1.5px; font-weight: 700; color: var(--text-muted); }
+  .metrics-4 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+  @media(min-width: 520px) { .metrics-4 { grid-template-columns: repeat(4, 1fr); } }
+  .metric-box { background: var(--bg-color); border: 1.5px solid var(--border-color); padding: 14px 8px; border-radius: 8px; text-align: center; display: flex; flex-direction: column; justify-content: space-between; }
+  .metric-box span.lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); font-weight: 700; }
+  .metric-box .val { font-size: 17px; font-weight: 800; margin-top: 6px; color: var(--text-main); line-height: 1.2; }
+  .metric-box .sub { font-size: 11px; font-weight: 600; color: var(--text-muted); margin-top: 3px; }
+  .arrow { display: inline-block; font-size: 14px; margin-left: 2px; transform: rotate(var(--deg)); }
+  .arrow-lg { display: inline-block; font-size: 22px; line-height: 1; transform: rotate(var(--deg)); }
+  .forecast-grid { display: grid; grid-template-columns: 1fr 1fr 1fr 1.2fr; align-items: center; gap: 8px; padding: 8px 6px; }
+  .forecast-header { font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); font-weight: 700; padding-bottom: 4px; border-bottom: 1px solid var(--border-color); }
+  .forecast-row { border-bottom: 1px solid var(--border-color); font-size: 13px; }
+  .forecast-row:last-child { border-bottom: none; }
+  .weather-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .weather-box { background: var(--bg-color); border: 1.5px solid var(--border-color); padding: 12px 10px; border-radius: 8px; font-size: 14px; }
+  .weather-box span { display: block; font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 600; margin-bottom: 2px; }
+  .weather-box strong { font-size: 14px; color: var(--text-main); }
+    """
+
+    # --- 1. DETAILED VIEW (dist/index.html) ---
+    html_detailed = f"""<!DOCTYPE html>
+<html lang="en" data-theme="light">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>North Devon Surf Conditions</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%230f172a'><path d='M2 13c2.5 0 4-1.5 5.5-3s3-3 5.5-3 4 1.5 5.5 3 3 3 5.5 3v2c-2.5 0-4-1.5-5.5-3s-3-3-5.5-3-4 1.5-5.5 3-3 3-5.5 3v-2z'/></svg>">
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,100..1000;1,9..40,100..1000&display=swap" rel="stylesheet">
-<style>
-  * {{ box-sizing: border-box; }}
-  body {{ 
-    font-family: 'DM Sans', -apple-system, sans-serif; 
-    background: #f8fafc; 
-    color: #0f172a; 
-    margin: 0; 
-    padding: 16px; 
-    -webkit-font-smoothing: antialiased;
-  }}
-  .container {{ max-width: 650px; margin: 0 auto; }}
-  .logo-container {{ 
-    text-align: center; 
-    padding: 6px 0; 
-    margin-bottom: 12px; 
-  }}
-  .logo-container img {{ 
-    width: 100%; 
-    min-height: 250px; 
-    object-fit: contain; 
-    display: block; 
-    margin: 0 auto; 
-  }}
-  .card {{ 
-    background: #ffffff; 
-    border: 2px solid #0f172a;
-    border-radius: 12px; 
-    padding: 20px; 
-    margin-bottom: 16px; 
-    box-shadow: 4px 4px 0px #0f172a; 
-  }}
-  .hero {{ 
-    background: #0f172a; 
-    color: #ffffff; 
-    border: 2px solid #0f172a;
-    box-shadow: 4px 4px 0px #64748b; 
-  }}
-  h1 {{ 
-    font-size: 14px; 
-    margin-top: 0; 
-    margin-bottom: 12px;
-    text-transform: uppercase; 
-    letter-spacing: 1.5px; 
-    font-weight: 700;
-    color: #64748b;
-  }}
-  .hero h1 {{ color: #94a3b8; }}
-
-  .spot-row {{ 
-    display: flex; 
-    justify-content: space-between; 
-    align-items: center; 
-    padding: 10px 0; 
-    border-bottom: 1px solid #e2e8f0; 
-  }}
-  .spot-row:last-child {{ border-bottom: none; }}
-  
-  .score {{ 
-    font-weight: 700; 
-    font-size: 15px; 
-    padding: 4px 10px; 
-    border-radius: 6px; 
-    background: #f1f5f9; 
-    border: 1px solid #cbd5e1;
-  }}
-  .high-score {{ background: #0f172a; color: #fff; border-color: #0f172a; }}
-  
-  .metrics-4 {{ display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }}
-  @media(min-width: 520px) {{ .metrics-4 {{ grid-template-columns: repeat(4, 1fr); }} }}
-  .metric-box {{ 
-    background: #f8fafc; 
-    border: 1.5px solid #e2e8f0;
-    padding: 14px 8px; 
-    border-radius: 8px; 
-    text-align: center; 
-    display: flex; 
-    flex-direction: column; 
-    justify-content: space-between; 
-  }}
-  .metric-box span.lbl {{ font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: #64748b; font-weight: 700; }}
-  .metric-box .val {{ font-size: 17px; font-weight: 800; margin-top: 6px; color: #0f172a; line-height: 1.2; }}
-  .metric-box .sub {{ font-size: 11px; font-weight: 600; color: #64748b; margin-top: 3px; }}
-  
-  .arrow {{ 
-    display: inline-block; 
-    font-size: 14px; 
-    margin-left: 2px; 
-    transform: rotate(var(--deg)); 
-  }}
-
-  .arrow-lg {{ 
-    display: inline-block; 
-    font-size: 22px; 
-    line-height: 1; 
-    transform: rotate(var(--deg)); 
-  }}
-
-  .forecast-grid {{
-    display: grid;
-    grid-template-columns: 1fr 1fr 1fr 1.2fr;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 6px;
-  }}
-  .forecast-header {{
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    color: #94a3b8;
-    font-weight: 700;
-    padding-bottom: 4px;
-    border-bottom: 1px solid #e2e8f0;
-  }}
-  .forecast-row {{
-    border-bottom: 1px solid #f1f5f9;
-    font-size: 13px;
-  }}
-  .forecast-row:last-child {{ border-bottom: none; }}
-
-  .weather-grid {{ display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }}
-  .weather-box {{ 
-    background: #f8fafc; 
-    border: 1.5px solid #e2e8f0;
-    padding: 12px; 
-    border-radius: 8px; 
-    font-size: 14px; 
-  }}
-  .weather-box span {{ display: block; font-size: 11px; color: #64748b; text-transform: uppercase; font-weight: 600; margin-bottom: 2px; }}
-  .weather-box strong {{ font-size: 15px; color: #0f172a; }}
-</style>
+<script>
+  (function () {{
+    var t = null;
+    try {{ t = localStorage.getItem('jsf-theme'); }} catch (e) {{}}
+    if (!t) t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', t);
+  }})();
+</script>
+<style>{shared_css}</style>
 </head>
 <body>
   <div class="container">
-    <div class="logo-container">
-      <img src="logo.png" alt="Jimbo's Surf Forecast">
+    <div class="top-bar">
+      <div class="theme-switch-wrapper">
+        <span>Light</span>
+        <label class="theme-switch" aria-label="Toggle Dark Mode">
+          <input type="checkbox" id="theme-toggle">
+          <span class="slider"></span>
+        </label>
+        <span>Dark</span>
+      </div>
     </div>
 
-    <div class="card hero">
-      <h1>Top Pick Right Now</h1>
-      <div style="font-size: 32px; font-weight: 800; margin: 4px 0; letter-spacing: -0.5px;">{best_spot}</div>
-      <p style="margin: 0; opacity: 0.85; font-size: 13px; font-weight: 400;">Score: {scores[best_spot]}/10 based on regional swell angles, wind protection, and tide height.</p>
+    <div class="logo-container">
+      <img src="jsf_logo.png" alt="Jimbo's Surf Forecast" class="logo-light">
+      <img src="jsf_logo_white.png" alt="Jimbo's Surf Forecast" class="logo-dark">
     </div>
 
     <div class="card">
       <div style="display: flex; justify-content: space-between; align-items: baseline;">
         <h1>Live North Devon Surf</h1>
-        <span style="font-size: 11px; color: #94a3b8; font-weight: 500;">Last updated: {update_timestamp}</span>
+        <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">Last updated: {update_timestamp}</span>
       </div>
       <div class="metrics-4">
         <div class="metric-box">
           <span class="lbl">Primary Swell</span>
           <div class="val">{swell_data['height']}ft @ {swell_data['period']}s</div>
-          <div class="sub">{swell_data['energy']} kJ/m</div>
+          <div class="sub">{swell_data['energy']} kW/m</div>
         </div>
         <div class="metric-box">
           <span class="lbl">Projected Surf</span>
@@ -591,40 +903,36 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
         <div class="metric-box">
           <span class="lbl">Swell Direction</span>
           <div class="val" style="font-size: 15px;">{swell_data['dir']}° <span class="arrow" style="--deg: {swell_data['dir']}deg;">↓</span></div>
-          <div class="sub">Optimum: 285°</div>
+          <div class="sub">Optimum: {OPTIMUM_SWELL_DIR}°</div>
         </div>
         <div class="metric-box">
           <span class="lbl">Wind & Gusts</span>
-          <div class="val" style="font-size: 14px;">{wind_data['speed']} mph <span class="arrow" style="--deg: {wind_data['dir']}deg;">↓</span></div>
-          <div class="sub" style="font-weight: 500; color: #64748b; font-size: 11px;">{wind_desc_live} (G{wind_data['gust']})</div>
+          <div class="val" style="font-size: 14px;">{wind_data['speed']}–{wind_data['gust']} <span class="arrow" style="--deg: {wind_data['dir']}deg;">↓</span></div>
+          <div class="sub" style="font-weight: 500; color: var(--text-secondary); font-size: 11px;">{wind_alignment_live}</div>
         </div>
       </div>
     </div>
 
     <div class="card">
-      <h1>Weather & Environment</h1>
+      <h1>Weather & Tide</h1>
       <div class="weather-grid" style="margin-bottom: 12px;">
         <div class="weather-box">
-          <span>Overhead</span>
+          <span>Weather</span>
           <strong>{weather_env['condition']}</strong>
         </div>
         <div class="weather-box">
-          <span>Air Temperature</span>
-          <strong>{weather_env['air_temp']}°C</strong>
+          <span>Temperatures</span>
+          <strong>{weather_env['air_temp']}° air / {weather_env['water_temp']}° water</strong>
         </div>
         <div class="weather-box">
-          <span>Water Temperature</span>
-          <strong>{weather_env['water_temp']}°C</strong>
-        </div>
-        <div class="weather-box">
-          <span>Sunrise / Sunset</span>
-          <strong>{weather_env['sunrise']} / {weather_env['sunset']}</strong>
+          <span>First / Last Light</span>
+          <strong>{format_12hr(first_light)} / {format_12hr(last_light)}</strong>
         </div>
       </div>
       <div class="weather-box" style="width: 100%;">
         <span>Tide Times</span>
-        <div style="margin-top: 8px;">
-          {tide_html_rows}
+        <div style="display: flex; justify-content: space-between; margin-top: 8px; gap: 2px; overflow-x: auto;">
+          {timeline_nodes_html}
         </div>
       </div>
     </div>
@@ -635,75 +943,131 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
     </div>
 
     <div class="card">
-      <h1>All Break Scores</h1>
-      {"".join([f'<div class="spot-row"><span style="font-weight: 500;">{spot}</span><span class="score {"high-score" if sc >= 7 else ""}">{sc}/10</span></div>' for spot, sc in scores.items()])}
+      <h1>Spot Breakdown & Live Commentary</h1>
+      {commentary_html}
     </div>
   </div>
+
+  <script>
+    const toggle = document.getElementById('theme-toggle');
+    const htmlEl = document.documentElement;
+    toggle.checked = (htmlEl.getAttribute('data-theme') === 'dark');
+
+    toggle.addEventListener('change', () => {{
+      const nextTheme = toggle.checked ? 'dark' : 'light';
+      htmlEl.setAttribute('data-theme', nextTheme);
+      try {{ localStorage.setItem('jsf-theme', nextTheme); }} catch (e) {{}}
+    }});
+  </script>
 </body>
 </html>"""
     
     with open("dist/index.html", "w", encoding="utf-8") as f:
-        f.write(html)
+        f.write(html_detailed)
 
-if __name__ == "__main__":
-    marine_h, weather_h, weather_d = fetch_forecast()
-    tide_timeline = fetch_live_ilfracombe_tides()
-    extended_forecast = build_extended_forecast(marine_h, weather_h)
+    # --- 2. E-INK FRAME VIEW (dist/eink.html) ---
+    sorted_spots_eink = sorted(spot_commentary.items(), key=lambda x: x[1]['score_10'], reverse=True)
+    html_eink = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>E-Ink Surf Frame — North Devon</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@500;700;900&display=swap" rel="stylesheet">
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{ font-family: 'DM Sans', sans-serif; background: #ffffff; color: #000000; margin: 0; padding: 12px; width: 100%; }}
+  .eink-container {{ max-width: 480px; margin: 0 auto; }}
+  .header {{ text-align: center; border-bottom: 3px solid #000; padding-bottom: 8px; margin-bottom: 12px; }}
+  .header img {{ max-width: 160px; height: auto; display: block; margin: 0 auto 4px auto; filter: grayscale(100%) contrast(200%); }}
+  .timestamp {{ font-size: 11px; font-weight: 700; text-transform: uppercase; }}
+  .section {{ border: 2px solid #000; border-radius: 8px; padding: 10px; margin-bottom: 10px; }}
+  .section-title {{ font-size: 11px; text-transform: uppercase; font-weight: 900; margin-bottom: 6px; border-bottom: 1px solid #000; padding-bottom: 2px; }}
+  .grid-2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }}
+  .metric-line {{ font-size: 14px; font-weight: 700; margin-bottom: 4px; }}
+  .compact-commentary {{ font-size: 11px; font-weight: 700; margin-bottom: 4px; border-bottom: 1px dotted #ccc; padding-bottom: 3px; display: flex; justify-content: space-between; }}
+</style>
+</head>
+<body>
+  <div class="eink-container">
+    <div class="header">
+      <img src="jsf_logo.png" alt="Jimbo's Surf Forecast">
+      <div class="timestamp">North Devon Frame • {update_timestamp}</div>
+    </div>
 
-    swell_ft = round(marine_h["swell_wave_height"][0], 1)
-    swell_dir = round(marine_h["swell_wave_direction"][0])
-    swell_period = math.ceil(marine_h["swell_wave_period"][0])
-    
-    # Calculate approximate wave energy in kJ/m: E ≈ 0.42 * H^2 * T
-    swell_energy = round(0.42 * (swell_ft * 0.3048 * 3.28084)**2 * swell_period * 0.1, 1)  # scaled convention
-    
-    surf_range, surf_desc = calculate_projected_surf(swell_ft, swell_period, swell_dir)
-    
-    wind_spd = round(weather_h["wind_speed_10m"][0])
-    wind_gust = round(weather_h["wind_gusts_10m"][0]) if "wind_gusts_10m" in weather_h else wind_spd
-    wind_dir = round(weather_h["wind_direction_10m"][0])
-    
-    air_temp = round(weather_h["temperature_2m"][0])
-    water_temp = round(marine_h["sea_surface_temperature"][0], 1) if "sea_surface_temperature" in marine_h else 11.5
-    wmo_code = weather_h["weathercode"][0]
-    condition_text = wmo_to_condition(wmo_code)
-    
-    uk_now = get_uk_time()
-    update_timestamp = uk_now.strftime("%d %b %H:%M")
+    <div class="section">
+      <div class="section-title">Current Conditions</div>
+      <div class="grid-2">
+        <div>
+          <div class="metric-line">Swell: {swell_data['height']}ft @ {swell_data['period']}s</div>
+          <div class="metric-line">Surf: {surf_proj['range']}</div>
+        </div>
+        <div>
+          <div class="metric-line">Wind: {wind_data['speed']}–{wind_data['gust']} ({wind_alignment_live})</div>
+          <div class="metric-line">Temp: {weather_env['air_temp']}° air / {weather_env['water_temp']}° water</div>
+        </div>
+      </div>
+    </div>
 
-    try:
-        sunrise_iso = weather_d.get("sunrise", ["2026-12-06T08:00"])[0]
-        sunset_iso = weather_d.get("sunset", ["2026-12-06T16:00"])[0]
-        
-        sunrise_dt = datetime.fromisoformat(sunrise_iso).replace(tzinfo=timezone.utc)
-        sunset_dt = datetime.fromisoformat(sunset_iso).replace(tzinfo=timezone.utc)
-        
-        year = uk_now.year
-        dst_start = datetime(year, 3, 31, tzinfo=timezone.utc)
-        dst_start -= timedelta(days=(dst_start.weekday() + 1) % 7)
-        dst_end = datetime(year, 10, 31, tzinfo=timezone.utc)
-        dst_end -= timedelta(days=(dst_end.weekday() + 1) % 7)
-        is_bst = dst_start <= sunrise_dt < dst_end
-        offset = timedelta(hours=1) if is_bst else timedelta(hours=0)
-        
-        sunrise_str = (sunrise_dt + offset).strftime("%H:%M")
-        sunset_str = (sunset_dt + offset).strftime("%H:%M")
-    except Exception:
-        sunrise_str, sunset_str = "08:02", "16:15"
+    <div class="section">
+      <div class="section-title">Spot Highlights</div>
+      {"".join([f'<div class="compact-commentary"><span>{spot}</span><span>{data["stars_html"]}</span></div>' for spot, data in sorted_spots_eink])}
+    </div>
+  </div>
+</body>
+</html>"""
 
-    swell = {"height": swell_ft, "dir": swell_dir, "period": swell_period, "energy": swell_energy}
-    surf_proj = {"range": surf_range, "desc": surf_desc}
+    with open("dist/eink.html", "w", encoding="utf-8") as f:
+        f.write(html_eink)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    now = get_uk_time()
+
+    marine, weather, daily = fetch_forecast()
+    cond = read_conditions(marine, weather, now)
+    if cond is None:
+        raise RuntimeError("Forecast has no usable values for the current hour; keeping the previous page.")
+
+    sun = get_sun_times(daily, now.date())
+    extremes = fetch_tide_extremes(now)
+    tide_timeline = tide_timeline_for_day(
+        extremes, now.date(), max(0, time_to_mins(sun["first_light"]) - 60), min(1439, time_to_mins(sun["last_light"]) + 60)
+    )
+    extended_forecast = build_extended_forecast(marine, weather, now)
+
+    swell_ft = round(cond["swell_ft"], 1)
+    swell_dir = round(cond["swell_dir"])
+    swell_period = round(cond["period"])
+    wind_spd = round(cond["wind"])
+    wind_gust = round(cond["gust"])
+    wind_dir = round(cond["wind_dir"])
+
+    surf_range, surf_desc = calculate_projected_surf(swell_ft, swell_period, swell_dir, wind_spd, wind_dir)
+
+    swell = {
+        "height": swell_ft,
+        "dir": swell_dir,
+        "period": swell_period,
+        "energy": wave_power_kw(swell_ft, swell_period),
+    }
+    # Top box shows the cleanliness rating only ("Ankle–Knee • Clean" -> "Clean")
+    surf_proj = {"range": surf_range, "desc": surf_desc.split(" • ")[-1]}
     wind = {"speed": wind_spd, "gust": wind_gust, "dir": wind_dir}
     weather_env = {
-        "condition": condition_text,
-        "air_temp": air_temp,
-        "water_temp": water_temp,
-        "sunrise": sunrise_str,
-        "sunset": sunset_str
+        "condition": wmo_to_monochrome_condition(cond["code"]),
+        "air_temp": round(cond["air_temp"]) if cond["air_temp"] is not None else "–",
+        "water_temp": round(cond["water_temp"]) if cond["water_temp"] is not None else "–",
+        **sun,
     }
 
-    scores = score_spots(swell["height"], swell["dir"], swell["period"], wind["speed"], wind["dir"], "mid_push")
-    best_spot = max(scores, key=scores.get)
+    spot_commentary = generate_spot_commentary(swell_ft, swell_dir, swell_period, wind_spd, wind_dir)
+    update_timestamp = now.strftime("%d %b %H:%M")
 
-    generate_microsite(swell, surf_proj, wind, tide_timeline, weather_env, scores, best_spot, extended_forecast, update_timestamp)
-    print("Successfully generated microsite with forward-shifted outlook, live timestamps, energy metrics, and layout tweaks!")
+    generate_microsite(swell, surf_proj, wind, tide_timeline, weather_env, spot_commentary, extended_forecast, update_timestamp)
+    log.info("Generated dist/index.html and dist/eink.html (%s)", update_timestamp)
+
+
+if __name__ == "__main__":
+    main()
