@@ -814,16 +814,16 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
               </div>
               <div style="display: flex; flex-direction: column; line-height: 1.2;">
                 <span style="font-weight: 700; color: var(--text-main); white-space: nowrap;">{s['swell']}</span>
-                <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">{s['swell_meta']} <span class="arrow" style="--deg: {s['swell_deg']}deg; font-size: 11px;">↓</span></span>
+                <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">{s['swell_meta']} {s['swell_deg']}°</span>
               </div>
               <div style="display: flex; flex-direction: column; line-height: 1.2;">
                 <span style="font-weight: 700; color: var(--text-main);">{s['surf_range']}</span>
-                <span style="font-size: 11px; color: var(--text-secondary); font-weight: 500;">{s['surf_desc']}</span>
+                <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">{s['surf_desc']}</span>
               </div>
-              <div style="display: flex; align-items: center; justify-content: flex-end; gap: 8px;">
-                <div style="display: flex; flex-direction: column; text-align: right; line-height: 1.2;">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+                <div style="display: flex; flex-direction: column; text-align: left; line-height: 1.2;">
                   <span style="font-weight: 700; color: var(--text-main);">{s['wind_val']}</span>
-                  <span style="font-size: 11px; color: var(--text-secondary); font-weight: 400;">{s['wind_desc']}</span>
+                  <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">{s['wind_desc']}</span>
                 </div>
                 <div style="display: flex; flex-direction: column; align-items: center; line-height: 1; min-width: 24px;">
                   <span class="arrow-lg" style="--deg: {s['wind_dir']}deg;">↓</span>
@@ -839,7 +839,7 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
             <span>Time</span>
             <span>Swell</span>
             <span>Surf</span>
-            <span style="text-align: right; padding-right: 28px;">Wind</span>
+            <span>Wind</span>
           </div>
           {slots_html}
         </div>
@@ -913,7 +913,7 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
   .metric-box .sub { font-size: 11px; font-weight: 600; color: var(--text-muted); margin-top: 3px; }
   .arrow { display: inline-block; font-size: 14px; margin-left: 2px; transform: rotate(var(--deg)); }
   .arrow-lg { display: inline-block; font-size: 22px; line-height: 1; transform: rotate(var(--deg)); }
-  .forecast-grid { display: grid; grid-template-columns: 0.8fr 1.3fr 0.9fr 1.3fr; align-items: center; gap: 6px; padding: 8px 4px; }
+  .forecast-grid { display: grid; grid-template-columns: 0.8fr 1.3fr 1fr minmax(88px, 0.8fr); align-items: center; gap: 6px; padding: 8px 4px; }
   .forecast-header { font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); font-weight: 700; padding-bottom: 4px; border-bottom: 1px solid var(--border-color); }
   .forecast-row { border-bottom: 1px solid var(--border-color); font-size: 13px; }
   .forecast-row:last-child { border-bottom: none; }
@@ -962,8 +962,8 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
 
     <div class="card">
       <div style="display: flex; justify-content: space-between; align-items: baseline;">
-        <h1>Live North Devon Surf</h1>
-        <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">Last updated: {update_timestamp}</span>
+        <h1>Live Surf Report</h1>
+        <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">as of {update_timestamp}</span>
       </div>
       <div class="metrics-4">
         <div class="metric-box">
@@ -972,18 +972,18 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
           <div class="sub">{swell_data['energy']} kW/m</div>
         </div>
         <div class="metric-box">
-          <span class="lbl">Projected Surf</span>
+          <span class="lbl">Predicted Surf</span>
           <div class="val">{surf_proj['range']}</div>
           <div class="sub">{surf_proj['desc']}</div>
         </div>
         <div class="metric-box">
           <span class="lbl">Swell Direction</span>
-          <div class="val" style="font-size: 15px;">{swell_data['dir']}° <span class="arrow" style="--deg: {swell_data['dir']}deg;">↓</span></div>
+          <div class="val">{swell_data['dir']}° <span class="arrow" style="--deg: {swell_data['dir']}deg; font-size: 19px; vertical-align: -1px;">↓</span></div>
           <div class="sub">Optimum: {OPTIMUM_SWELL_DIR}°</div>
         </div>
         <div class="metric-box">
-          <span class="lbl">Wind & Gusts</span>
-          <div class="val" style="font-size: 14px;">{wind_data['speed']}–{wind_data['gust']} <span class="arrow" style="--deg: {wind_data['dir']}deg;">↓</span></div>
+          <span class="lbl">Wind <span style="text-transform: none;">(mph)</span></span>
+          <div class="val">{wind_data['speed']}–{wind_data['gust']} <span class="arrow" style="--deg: {wind_data['dir']}deg; font-size: 19px; vertical-align: -1px;">↓</span></div>
           <div class="sub" style="font-weight: 500; color: var(--text-secondary); font-size: 11px;">{wind_alignment_live}</div>
         </div>
       </div>
@@ -998,11 +998,11 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
         </div>
         <div class="weather-box">
           <span>Temps</span>
-          <strong style="white-space: nowrap;"><span title="Air">{air_icon} {weather_env['air_temp']}°</span> <span title="Water" style="margin-left: 6px;">{water_icon} {weather_env['water_temp']}°</span></strong>
+          <strong style="white-space: nowrap; display: block; margin-top: 5px;"><span title="Air">{air_icon} {weather_env['air_temp']}°</span> <span title="Water" style="margin-left: 6px;">{water_icon} {weather_env['water_temp']}°</span></strong>
         </div>
         <div class="weather-box">
           <span>Daylight</span>
-          <strong style="white-space: nowrap;">{first_light} / {last_light}</strong>
+          <strong style="white-space: nowrap; display: block; margin-top: 5px;">{first_light} / {last_light}</strong>
         </div>
       </div>
       <div class="weather-box" style="width: 100%;">
