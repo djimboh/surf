@@ -1114,7 +1114,7 @@ html, body { width: 1448px; height: 1072px; overflow: hidden; background: #fff; 
 .fr b { font-weight: 900; }
 .fr i { font-style: normal; font-weight: 700; font-size: calc(var(--fs, 28px) * 0.82); color: #222; }
 .rec { display: flex; flex-direction: column; }
-.rec .spot { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; padding: 10px 0; border-top: 2px dashed #000; }
+.rec .spot { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; padding: 10px 0; border-top: 2px solid #ccc; }
 .rec .srow { display: flex; justify-content: space-between; align-items: center; }
 .rec .desc { margin-top: 8px; font-size: 22px; font-weight: 500; line-height: 1.28; color: #111;
   display: -webkit-box; -webkit-line-clamp: 7; -webkit-box-orient: vertical; overflow: hidden; }
