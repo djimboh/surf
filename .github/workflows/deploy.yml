@@ -33,6 +33,18 @@ jobs:
       - name: Run surf engine generator
         run: python surf_engine.py
 
+      # Renders dist/eink.html to greyscale PNGs for the Kindle frame.
+      # continue-on-error keeps the website deploying even if this step fails.
+      - name: Install e-ink renderer
+        continue-on-error: true
+        run: |
+          pip install playwright pillow
+          python -m playwright install --with-deps chromium
+
+      - name: Render e-ink PNGs
+        continue-on-error: true
+        run: python render_eink.py
+
       - name: Setup Pages
         uses: actions/configure-pages@v6
 
