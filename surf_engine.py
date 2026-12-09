@@ -253,6 +253,21 @@ def svg_icon(name, size=16):
             f'style="display:inline-block; vertical-align:-3px; flex-shrink:0;">{ICONS[name]}</svg>')
 
 
+TIDE_ARROWS = {
+    "↓": '<path d="M12 4v16"/><path d="m6 14 6 6 6-6"/>',
+    "↑": '<path d="M12 20V4"/><path d="m6 10 6-6 6 6"/>',
+    "↗": '<path d="M6 18 18 6"/><path d="M8 6h10v10"/>',
+    "↘": '<path d="M6 6 18 18"/><path d="M8 18h10V8"/>',
+}
+
+
+def tide_arrow_svg(arrow, size=16):
+    """Tide arrow drawn with the same line style and box as the other icons, so sizes match."""
+    return (f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+            f'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" '
+            f'style="display:inline-block; vertical-align:-3px; flex-shrink:0;">{TIDE_ARROWS[arrow]}</svg>')
+
+
 def wmo_icon_name(code):
     if code is None:
         return "cloud"
@@ -776,13 +791,13 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
     last_light = weather_env.get('last_light') or add_mins(weather_env['sunset'], 45)
 
     timeline_events = [
-        {"label": weather_env['sunrise'], "icon": svg_icon("sunrise", 16), "type": "sun", "mins": time_to_mins(weather_env['sunrise'])},
-        {"label": weather_env['sunset'], "icon": svg_icon("sunset", 16), "type": "sun", "mins": time_to_mins(weather_env['sunset'])},
+        {"label": weather_env['sunrise'], "icon": svg_icon("sunrise", 20), "type": "sun", "mins": time_to_mins(weather_env['sunrise'])},
+        {"label": weather_env['sunset'], "icon": svg_icon("sunset", 20), "type": "sun", "mins": time_to_mins(weather_env['sunset'])},
     ]
     for t in tide_timeline:
         timeline_events.append({
             "label": t['raw_time'],
-            "icon": t['arrow'],
+            "icon": tide_arrow_svg(t['arrow'], 20),
             "type": "tide",
             "mins": time_to_mins(t['raw_time'])
         })
@@ -794,9 +809,9 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
         node_color = "var(--text-main)" if ev['type'] == 'tide' else "var(--text-muted)"
         font_w = "800" if ev['type'] == 'tide' else "600"
         timeline_nodes_html += f"""
-        <div style="flex: 1; text-align: center; position: relative; padding: 4px 2px;">
-          <div style="font-size: 11px; font-weight: {font_w}; color: {node_color}; white-space: nowrap;">{ev['label']}</div>
-          <div style="font-size: 16px; line-height: 1.2; margin-top: 3px; color: {node_color};">{ev['icon']}</div>
+        <div style="flex: 1; min-width: 0; text-align: center; padding: 4px 0;">
+          <div style="font-size: min(12.5px, calc(100cqw / (var(--n) * 3.0))); font-weight: {font_w}; color: {node_color}; white-space: nowrap;">{ev['label']}</div>
+          <div class="tide-ic" style="font-size: min(22px, calc(100cqw / (var(--n) * 1.55))); line-height: 1; margin-top: 4px; color: {node_color};">{ev['icon']}</div>
         </div>
         """
 
@@ -923,6 +938,7 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
   .metric-box .sub { font-size: 11px; font-weight: 600; color: var(--text-muted); margin-top: 3px; }
   .arrow { display: inline-block; font-size: 14px; margin-left: 2px; transform: rotate(var(--deg)); }
   .arrow-lg { display: inline-block; font-size: 22px; line-height: 1; transform: rotate(var(--deg)); }
+  .tide-ic svg { width: 1em; height: 1em; vertical-align: top; }
   .forecast-grid { display: grid; grid-template-columns: 0.8fr 1fr 1.3fr minmax(88px, 0.8fr); align-items: center; gap: 6px; padding: 8px 4px; }
   .forecast-header { font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); font-weight: 700; padding-bottom: 4px; border-bottom: 1px solid var(--border-color); }
   .forecast-row { border-bottom: 1px solid var(--border-color); font-size: 13px; }
@@ -1017,7 +1033,7 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
       </div>
       <div class="weather-box" style="width: 100%;">
         <span>Tide Times</span>
-        <div style="display: flex; justify-content: space-between; margin-top: 8px; gap: 2px; overflow-x: auto;">
+        <div style="display: flex; justify-content: space-between; margin-top: 8px; gap: 0; container-type: inline-size; --n: {len(timeline_events) or 1};">
           {timeline_nodes_html}
         </div>
       </div>
@@ -1081,23 +1097,24 @@ html, body { width: 1448px; height: 1072px; overflow: hidden; background: #fff; 
 .tide { display: flex; flex-direction: column; justify-content: space-between; }
 .tide .row { display: flex; justify-content: space-between; }
 .tn { flex: 1; text-align: center; }
-.tn .tt { font-size: 32px; font-weight: 900; }
-.tn .ti { font-size: 38px; line-height: 1.1; margin-top: 2px; }
-.tn.sun .tt { font-weight: 700; font-size: 28px; color: #222; }
+.tn .tt { font-size: var(--tfs, 36px); font-weight: 900; white-space: nowrap; }
+.tn .ti { line-height: 1; margin-top: 6px; }
+.tn.sun .tt { font-weight: 700; color: #222; }
 .bottom { display: grid; grid-template-columns: 930px 1fr; gap: 14px; min-height: 0; }
 .fc { display: flex; flex-direction: column; }
 .fc .grp { display: flex; flex-direction: column; flex-basis: 0; min-height: 0; }
 .fc .rows { flex: 1; display: flex; flex-direction: column; }
 .fc .day { align-self: flex-start; background: #000; color: #fff; font-size: 22px; font-weight: 900; letter-spacing: 1.5px; text-transform: uppercase; padding: 3px 16px; border-radius: 20px; margin: 8px 0 2px; }
 .fr { display: grid; grid-template-columns: 100px 1fr 135px 195px 170px; align-items: center; gap: 8px;
-  padding: 2px 0; border-top: 2px dashed #000; font-size: var(--fs, 28px); flex: 1; }
+  padding: 2px 0; border-top: 2px solid #ccc; font-size: var(--fs, 28px); flex: 1; }
 .rows .fr:first-child { border-top: none; }
 .fr .wc { display: flex; align-items: center; gap: 6px; }
 .fr .wd { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
 .fr.hdr { flex: none; border-top: none; font-size: 20px; font-weight: 900; letter-spacing: 1.5px; text-transform: uppercase; padding: 2px 0 0; }
 .fr b { font-weight: 900; }
 .fr i { font-style: normal; font-weight: 700; font-size: calc(var(--fs, 28px) * 0.82); color: #222; }
-.rec .spot { padding: 14px 0; border-top: 2px dashed #000; }
+.rec { display: flex; flex-direction: column; }
+.rec .spot { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; padding: 10px 0; border-top: 2px dashed #000; }
 .rec .srow { display: flex; justify-content: space-between; align-items: center; }
 .rec .desc { margin-top: 8px; font-size: 22px; font-weight: 500; line-height: 1.28; color: #111;
   display: -webkit-box; -webkit-line-clamp: 7; -webkit-box-orient: vertical; overflow: hidden; }
@@ -1117,12 +1134,13 @@ def generate_eink(swell_data, surf_proj, wind_data, tide_timeline, weather_env, 
 
     # tide row
     events = [
-        {"label": weather_env["sunrise"], "icon": svg_icon("sunrise", 36), "tide": False, "mins": time_to_mins(weather_env["sunrise"])},
-        {"label": weather_env["sunset"], "icon": svg_icon("sunset", 36), "tide": False, "mins": time_to_mins(weather_env["sunset"])},
+        {"label": weather_env["sunrise"], "icon": svg_icon("sunrise", 38), "tide": False, "mins": time_to_mins(weather_env["sunrise"])},
+        {"label": weather_env["sunset"], "icon": svg_icon("sunset", 38), "tide": False, "mins": time_to_mins(weather_env["sunset"])},
     ]
     for t in tide_timeline:
-        events.append({"label": t["raw_time"], "icon": t["arrow"], "tide": True, "mins": t["mins"]})
+        events.append({"label": t["raw_time"], "icon": tide_arrow_svg(t["arrow"], 38), "tide": True, "mins": t["mins"]})
     events.sort(key=lambda e: e["mins"])
+    tfs = 36 if len(events) <= 7 else 34 if len(events) == 8 else 32  # time size steps down with more nodes
     nodes = "".join(
         f'<div class="tn{"" if e["tide"] else " sun"}"><div class="tt">{e["label"]}</div><div class="ti">{e["icon"]}</div></div>'
         for e in events
@@ -1201,7 +1219,7 @@ def generate_eink(swell_data, surf_proj, wind_data, tide_timeline, weather_env, 
         <span class="v">{svg_icon('sun', 38)}{weather_env['first_light']}</span>
         <span class="v">{svg_icon('moon', 38)}{weather_env['last_light']}</span></div></div>
     </div>
-    <div class="box tide"><span class="lbl">Tide Times</span><div class="row">{nodes}</div></div>
+    <div class="box tide" style="--tfs: {tfs}px;"><span class="lbl">Tide Times</span><div class="row">{nodes}</div></div>
   </div>
   <div class="bottom">
     <div class="box fc" style="--fs: {fs}px;"><div class="fr hdr"><span>Time</span><span>Surf</span><span>Weather</span><span>Swell</span><span>Wind</span></div>{fc}</div>
