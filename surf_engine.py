@@ -1107,7 +1107,7 @@ html, body { width: 1448px; height: 1072px; overflow: hidden; background: #fff; 
 .tide { display: flex; flex-direction: column; }
 .tide .row { display: flex; justify-content: space-between; margin-top: 4px; }
 .tn { flex: 1; text-align: center; }
-.tn .tt { font-size: var(--tfs, 36px); font-weight: 900; white-space: nowrap; }
+.tn .tt { font-size: var(--tfs, 36px); font-weight: 900; white-space: nowrap; line-height: 1.1; }
 .tn .ti { line-height: 1; margin-top: 4px; }
 .tn.sun .tt { font-weight: 700; color: #222; }
 .bottom { display: grid; grid-template-columns: 930px 1fr; gap: 14px; min-height: 0; }
@@ -1115,7 +1115,7 @@ html, body { width: 1448px; height: 1072px; overflow: hidden; background: #fff; 
 .fc .grp { display: flex; flex-direction: column; flex-basis: 0; min-height: 0; }
 .fc .rows { flex: 1; display: flex; flex-direction: column; }
 .fc .day { align-self: flex-start; background: #000; color: #fff; font-size: 22px; font-weight: 900; letter-spacing: 1.5px; text-transform: uppercase; padding: 3px 16px; border-radius: 20px; margin: 8px 0 2px; }
-.fr { display: grid; grid-template-columns: 90px 1fr 150px 125px 175px 168px; align-items: center; gap: 8px;
+.fr { display: grid; grid-template-columns: 90px 118px 1fr 125px 175px 168px; align-items: center; gap: 8px;
   padding: 2px 0; border-top: 2px solid #ccc; font-size: var(--fs, 28px); flex: 1; }
 .rows .fr:first-child { border-top: none; }
 .fr .wc { display: flex; align-items: center; gap: 6px; }
@@ -1144,7 +1144,7 @@ def generate_eink(swell_data, surf_proj, wind_data, tide_timeline, weather_env, 
 
     # tide row: the icon size steps down when a long day has more nodes
     n_nodes = len(tide_timeline) + 2
-    isz = 62 if n_nodes <= 7 else 54 if n_nodes == 8 else 46
+    isz = 56 if n_nodes <= 7 else 50 if n_nodes == 8 else 44
     events = [
         {"label": weather_env["sunrise"], "icon": svg_icon("sunrise", isz), "tide": False, "mins": time_to_mins(weather_env["sunrise"])},
         {"label": weather_env["sunset"], "icon": svg_icon("sunset", isz), "tide": False, "mins": time_to_mins(weather_env["sunset"])},
