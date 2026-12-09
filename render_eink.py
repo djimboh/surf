@@ -1,8 +1,7 @@
 """Render dist/eink.html to greyscale PNGs for the Kindle e-ink frame.
 
-Run after surf_engine.py has written dist/eink.html. Writes three 8-bit greyscale PNGs:
+Run after surf_engine.py has written dist/eink.html. Writes two 8-bit greyscale PNGs:
   dist/eink_landscape.png          1448 x 1072, how the page looks
-  dist/eink_turn_clockwise.png     1072 x 1448, Kindle native size, for a Kindle turned clockwise
   dist/eink_turn_anticlockwise.png 1072 x 1448, Kindle native size, for a Kindle turned anticlockwise
 """
 from pathlib import Path
@@ -32,10 +31,9 @@ def main():
     if img.size != (W, H):
         raise SystemExit(f"Unexpected screenshot size {img.size}, expected {(W, H)}")
     img.save(DIST / "eink_landscape.png", optimize=True)
-    img.rotate(90, expand=True).save(DIST / "eink_turn_clockwise.png", optimize=True)
     img.rotate(-90, expand=True).save(DIST / "eink_turn_anticlockwise.png", optimize=True)
     raw.unlink()
-    print("Wrote eink_landscape.png, eink_turn_clockwise.png, eink_turn_anticlockwise.png")
+    print("Wrote eink_landscape.png, eink_turn_anticlockwise.png")
 
 
 if __name__ == "__main__":
