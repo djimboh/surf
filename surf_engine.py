@@ -175,7 +175,7 @@ def calculate_projected_surf(swell_ft, period_s, swell_dir, wind_mph, wind_dir):
 _star_ids = itertools.count()
 
 
-def score_to_stars_html(score_10):
+def score_to_stars_html(score_10, size=14):
     # Half-up rounding (Python's round() would send 6.5 down and 7.5 up)
     stars_val = math.floor(score_10 + 0.5) / 2
     full_stars = int(stars_val)
@@ -184,14 +184,14 @@ def score_to_stars_html(score_10):
 
     path = "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"
     base_style = 'style="display:inline-block; vertical-align:-1px; margin-right:1px;"'
-    star_svg_full = f'<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" {base_style}><path d="{path}"/></svg>'
-    star_svg_empty = f'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" {base_style}><path d="{path}"/></svg>'
+    star_svg_full = f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" fill="currentColor" {base_style}><path d="{path}"/></svg>'
+    star_svg_empty = f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" {base_style}><path d="{path}"/></svg>'
 
     star_svg_half = ""
     if has_half:
         gid = f"half-star-{next(_star_ids)}"  # unique per star so ids are never duplicated
         star_svg_half = (
-            f'<svg width="14" height="14" viewBox="0 0 24 24" {base_style}>'
+            f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" {base_style}>'
             f'<defs><linearGradient id="{gid}"><stop offset="50%" stop-color="currentColor"/>'
             f'<stop offset="50%" stop-color="transparent"/></linearGradient></defs>'
             f'<path fill="url(#{gid})" stroke="currentColor" stroke-width="1.5" d="{path}"/></svg>'
@@ -742,6 +742,8 @@ def build_extended_forecast(marine, weather, now):
                 "wind_desc": get_wind_alignment(c["wind_dir"]),
                 "wind_dir": round(c["wind_dir"]),
                 "wind_compass": deg_to_compass(c["wind_dir"]),
+                "temp_val": round(c["air_temp"]) if c["air_temp"] is not None else None,
+                "code": c["code"],
             })
 
         if slots:
@@ -1049,60 +1051,165 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
     with open("dist/index.html", "w", encoding="utf-8") as f:
         f.write(html_detailed)
 
-    # --- 2. E-INK FRAME VIEW (dist/eink.html) ---
-    sorted_spots_eink = sorted(spot_commentary.items(), key=lambda x: x[1]['score_10'], reverse=True)
-    html_eink = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>E-Ink Surf Frame — North Devon</title>
+
+EINK_W, EINK_H = 1448, 1072  # Paperwhite 4 screen (300 ppi) in landscape
+
+EINK_CSS = """
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1448px; height: 1072px; overflow: hidden; background: #fff; color: #000;
+  font-family: 'DM Sans', Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+.frame { width: 1448px; height: 1072px; padding: 20px 24px; display: grid;
+  grid-template-rows: 214px 168px 1fr; gap: 14px; }
+.sec-head { display: flex; justify-content: space-between; align-items: center; height: 46px; padding-bottom: 6px; }
+.sec-head h1 { font-size: 36px; font-weight: 900; letter-spacing: 2px; text-transform: uppercase; display: flex; align-items: center; gap: 12px; }
+.sec-head span { font-size: 26px; font-weight: 700; }
+.box { border: 3px solid #000; border-radius: 16px; padding: 12px 16px; box-shadow: 6px 6px 0 #000; background: #fff; }
+.box.inv { background: #000; color: #fff; box-shadow: 6px 6px 0 #888; }
+.box.inv .sub { color: #fff; }
+.lbl { font-size: 22px; font-weight: 900; letter-spacing: 1.5px; text-transform: uppercase; }
+.live { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+.live .box { text-align: center; display: flex; flex-direction: column; justify-content: center; gap: 4px; height: 168px; }
+.live .val { font-size: 54px; font-weight: 900; line-height: 1.05; white-space: nowrap; }
+.live .sub { font-size: 25px; font-weight: 700; color: #222; }
+.ar { display: inline-block; transform: rotate(var(--deg)); line-height: 1; }
+.wt { display: grid; grid-template-columns: 560px 1fr; gap: 14px; }
+.wx { display: grid; grid-template-columns: 1fr 1.25fr 1.35fr; padding: 0; }
+.wx > div { padding: 12px 10px; text-align: center; display: flex; flex-direction: column; align-items: center; }
+.wx .vals { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 4px; }
+.wx > div + div { border-left: 3px solid #000; }
+.wx .v { font-size: 40px; font-weight: 900; white-space: nowrap; display: flex; align-items: center; gap: 8px; line-height: 1.1; }
+.tide { display: flex; flex-direction: column; justify-content: space-between; }
+.tide .row { display: flex; justify-content: space-between; }
+.tn { flex: 1; text-align: center; }
+.tn .tt { font-size: 32px; font-weight: 900; }
+.tn .ti { font-size: 38px; line-height: 1.1; margin-top: 2px; }
+.tn.sun .tt { font-weight: 700; font-size: 28px; color: #222; }
+.bottom { display: grid; grid-template-columns: 930px 1fr; gap: 14px; min-height: 0; }
+.fc { display: flex; flex-direction: column; }
+.fc .grp { display: flex; flex-direction: column; flex-basis: 0; min-height: 0; }
+.fc .rows { flex: 1; display: flex; flex-direction: column; }
+.fc .day { align-self: flex-start; background: #000; color: #fff; font-size: 22px; font-weight: 900; letter-spacing: 1.5px; text-transform: uppercase; padding: 3px 16px; border-radius: 20px; margin: 8px 0 2px; }
+.fr { display: grid; grid-template-columns: 100px 1fr 135px 195px 170px; align-items: center; gap: 8px;
+  padding: 2px 0; border-top: 2px dashed #000; font-size: var(--fs, 28px); flex: 1; }
+.rows .fr:first-child { border-top: none; }
+.fr .wc { display: flex; align-items: center; gap: 6px; }
+.fr .wd { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+.fr.hdr { flex: none; border-top: none; font-size: 20px; font-weight: 900; letter-spacing: 1.5px; text-transform: uppercase; padding: 2px 0 0; }
+.fr b { font-weight: 900; }
+.fr i { font-style: normal; font-weight: 700; font-size: calc(var(--fs, 28px) * 0.82); color: #222; }
+.rec .spot { padding: 14px 0; border-top: 2px dashed #000; }
+.rec .srow { display: flex; justify-content: space-between; align-items: center; }
+.rec .desc { margin-top: 8px; font-size: 22px; font-weight: 500; line-height: 1.28; color: #111;
+  display: -webkit-box; -webkit-line-clamp: 7; -webkit-box-orient: vertical; overflow: hidden; }
+.rec .spot:first-of-type { border-top: none; }
+.rec .name { font-size: 32px; font-weight: 900; line-height: 1.1; }
+.rec .stars { white-space: nowrap; }
+"""
+
+
+def generate_eink(swell_data, surf_proj, wind_data, tide_timeline, weather_env, spot_commentary,
+                  extended_forecast, update_timestamp):
+    """Fixed-size landscape page for the e-ink frame. Rendered to a PNG for the Kindle."""
+    os.makedirs("dist", exist_ok=True)
+
+    def arrow(deg, size):
+        return f'<span class="ar" style="--deg: {deg}deg; font-size: {size}px;">↓</span>'
+
+    # tide row
+    events = [
+        {"label": weather_env["sunrise"], "icon": svg_icon("sunrise", 36), "tide": False, "mins": time_to_mins(weather_env["sunrise"])},
+        {"label": weather_env["sunset"], "icon": svg_icon("sunset", 36), "tide": False, "mins": time_to_mins(weather_env["sunset"])},
+    ]
+    for t in tide_timeline:
+        events.append({"label": t["raw_time"], "icon": t["arrow"], "tide": True, "mins": t["mins"]})
+    events.sort(key=lambda e: e["mins"])
+    nodes = "".join(
+        f'<div class="tn{"" if e["tide"] else " sun"}"><div class="tt">{e["label"]}</div><div class="ti">{e["icon"]}</div></div>'
+        for e in events
+    )
+    if not tide_timeline:
+        nodes += '<div class="tn"><div class="tt" style="font-size: 24px;">Tide data unavailable</div></div>'
+
+    def temp_txt(slot):
+        return f'{slot["temp_val"]}°' if slot.get("temp_val") is not None else "–"
+
+    # forecast: first two days. The row count changes through the day (6 to 10), so the
+    # rows stretch to fill the box and the text size steps down as the table gets longer.
+    days = extended_forecast[:2]
+    n_rows = sum(len(d["slots"]) for d in days) or 1
+    fs = 34 if n_rows <= 6 else 31 if n_rows <= 8 else 29 if n_rows == 9 else 27
+    fc = ""
+    for day in days:
+        rows = "".join(
+            f'<div class="fr"><b>{s["label"]}</b>'
+            f'<span><b>{s["surf_range"]}</b> <i>{s["surf_desc"]}</i></span>'
+            f'<span class="wc"><b>{temp_txt(s)}</b>{wmo_svg(s["code"], round(fs * 1.2))}</span>'
+            f'<b>{s["swell"]}</b>'
+            f'<span class="wd"><b>{s["wind_val"]}</b>{arrow(s["wind_dir"], fs + 2)}</span></div>'
+            for s in day["slots"]
+        )
+        fc += (f'<div class="grp" style="flex-grow: {len(day["slots"]) + 0.9};">'
+               f'<div class="day">{day["date"]}</div><div class="rows">{rows}</div></div>')
+
+    spots = sorted(spot_commentary.items(), key=lambda x: x[1]["score_10"], reverse=True)
+    # Descriptions for the top picks, as many as fit in the box (max 3). Heights are estimated
+    # from the text length (about 38 characters per line) and always include the top pick.
+    budget = 205
+    with_desc, shown = set(), set()
+    for i, (name, d) in enumerate(spots[:3]):
+        text = d.get("text") or ""
+        cost = 8 + math.ceil(len(text) / 38) * 28.5 if text else 0
+        if text and text not in shown and (i == 0 or cost <= budget):
+            with_desc.add(i)
+            shown.add(text)
+            budget -= cost
+        elif i > 0:
+            break  # keep descriptions to an unbroken run from the top
+    rec = ""
+    for i, (name, d) in enumerate(spots):
+        desc = f'<div class="desc">{d["text"]}</div>' if i in with_desc else ""
+        rec += (f'<div class="spot"><div class="srow"><div class="name">{name.split(" (")[0]}</div>'
+                f'<div class="stars">{score_to_stars_html(d["score_10"], 30)}</div></div>{desc}</div>')
+
+    wind_text = f'{get_wind_alignment(wind_data["dir"])} · {deg_to_compass(wind_data["dir"])}'
+    html = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<title>E-Ink Surf Frame, North Devon</title>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@500;700;900&display=swap" rel="stylesheet">
-<style>
-  * {{ box-sizing: border-box; }}
-  body {{ font-family: 'DM Sans', sans-serif; background: #ffffff; color: #000000; margin: 0; padding: 12px; width: 100%; }}
-  .eink-container {{ max-width: 480px; margin: 0 auto; }}
-  .header {{ text-align: center; border-bottom: 3px solid #000; padding-bottom: 8px; margin-bottom: 12px; }}
-  .header img {{ max-width: 160px; height: auto; display: block; margin: 0 auto 4px auto; filter: grayscale(100%) contrast(200%); }}
-  .timestamp {{ font-size: 11px; font-weight: 700; text-transform: uppercase; }}
-  .section {{ border: 2px solid #000; border-radius: 8px; padding: 10px; margin-bottom: 10px; }}
-  .section-title {{ font-size: 11px; text-transform: uppercase; font-weight: 900; margin-bottom: 6px; border-bottom: 1px solid #000; padding-bottom: 2px; }}
-  .grid-2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }}
-  .metric-line {{ font-size: 14px; font-weight: 700; margin-bottom: 4px; }}
-  .compact-commentary {{ font-size: 11px; font-weight: 700; margin-bottom: 4px; border-bottom: 1px dotted #ccc; padding-bottom: 3px; display: flex; justify-content: space-between; }}
-</style>
-</head>
-<body>
-  <div class="eink-container">
-    <div class="header">
-      <img src="jsf_logo.png" alt="Jimbo's Surf Forecast">
-      <div class="timestamp">North Devon Frame • {update_timestamp}</div>
-    </div>
-
-    <div class="section">
-      <div class="section-title">Current Conditions</div>
-      <div class="grid-2">
-        <div>
-          <div class="metric-line">Swell: {swell_data['height']}ft @ {swell_data['period']}s</div>
-          <div class="metric-line">Surf: {surf_proj['range']}</div>
-        </div>
-        <div>
-          <div class="metric-line">Wind: {wind_data['speed']}–{wind_data['gust']} ({wind_alignment_live})</div>
-          <div class="metric-line">Temp: {weather_env['air_temp']}° air / {weather_env['water_temp']}° water</div>
-        </div>
-      </div>
-    </div>
-
-    <div class="section">
-      <div class="section-title">Spot Highlights</div>
-      {"".join([f'<div class="compact-commentary"><span>{spot}</span><span>{data["stars_html"]}</span></div>' for spot, data in sorted_spots_eink])}
+<style>{EINK_CSS}</style></head>
+<body><div class="frame">
+  <div>
+    <div class="sec-head"><h1>{svg_icon("waves", 36)} Jimbo's Surf Forecast</h1><span>updated {update_timestamp}</span></div>
+    <div class="live">
+      <div class="box"><span class="lbl">Primary Swell</span>
+        <div class="val">{swell_data['height']}ft @ {swell_data['period']}s</div><div class="sub">{swell_data['energy']} kW/m</div></div>
+      <div class="box inv"><span class="lbl">Predicted Surf</span>
+        <div class="val">{surf_proj['range']}</div><div class="sub">{surf_proj['desc']}</div></div>
+      <div class="box"><span class="lbl">Swell Direction</span>
+        <div class="val">{swell_data['dir']}° {arrow(swell_data['dir'], 54)}</div><div class="sub">Optimum: {OPTIMUM_SWELL_DIR}°</div></div>
+      <div class="box"><span class="lbl">Wind (mph)</span>
+        <div class="val">{wind_data['speed']}–{wind_data['gust']} {arrow(wind_data['dir'], 54)}</div><div class="sub">{wind_text}</div></div>
     </div>
   </div>
-</body>
-</html>"""
-
+  <div class="wt">
+    <div class="box wx">
+      <div><span class="lbl">Weather</span><div class="vals" style="align-items: center;">{wmo_svg(weather_env.get('code'), 84)}</div></div>
+      <div><span class="lbl">Temps</span><div class="vals">
+        <span class="v">{svg_icon('thermometer', 38)}{weather_env['air_temp']}°</span>
+        <span class="v">{svg_icon('waves', 38)}{weather_env['water_temp']}°</span></div></div>
+      <div><span class="lbl">Daylight</span><div class="vals">
+        <span class="v">{svg_icon('sun', 38)}{weather_env['first_light']}</span>
+        <span class="v">{svg_icon('moon', 38)}{weather_env['last_light']}</span></div></div>
+    </div>
+    <div class="box tide"><span class="lbl">Tide Times</span><div class="row">{nodes}</div></div>
+  </div>
+  <div class="bottom">
+    <div class="box fc" style="--fs: {fs}px;"><div class="fr hdr"><span>Time</span><span>Surf</span><span>Weather</span><span>Swell</span><span>Wind</span></div>{fc}</div>
+    <div class="box rec"><div class="lbl" style="margin-bottom: 6px;">Recommended Break</div>{rec}</div>
+  </div>
+</div></body></html>"""
     with open("dist/eink.html", "w", encoding="utf-8") as f:
-        f.write(html_eink)
+        f.write(html)
 
 
 def main():
@@ -1151,6 +1258,7 @@ def main():
     update_timestamp = now.strftime("%d %b %H:%M")
 
     generate_microsite(swell, surf_proj, wind, tide_timeline, weather_env, spot_commentary, extended_forecast, update_timestamp)
+    generate_eink(swell, surf_proj, wind, tide_timeline, weather_env, spot_commentary, extended_forecast, update_timestamp)
     log.info("Generated dist/index.html and dist/eink.html (%s)", update_timestamp)
 
 
