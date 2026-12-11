@@ -1042,7 +1042,7 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
         </div>
       </div>
       <div class="weather-box" style="width: 100%;">
-        <span>Tide Times</span>
+        <span>Tides &amp; Sunset</span>
         <div style="display: flex; justify-content: space-between; margin-top: 8px; gap: 0; container-type: inline-size; --n: {len(timeline_events) or 1};">
           {timeline_nodes_html}
         </div>
@@ -1090,8 +1090,6 @@ html, body { width: 1448px; height: 1072px; overflow: hidden; background: #fff; 
 .sec-head h1 { font-size: 36px; font-weight: 900; letter-spacing: 2px; text-transform: uppercase; display: flex; align-items: center; gap: 12px; }
 .sec-head span { font-size: 26px; font-weight: 700; }
 .box { border: 3px solid #000; border-radius: 16px; padding: 12px 16px; box-shadow: 6px 6px 0 #000; background: #fff; }
-.box.inv { background: #000; color: #fff; box-shadow: 6px 6px 0 #888; }
-.box.inv .sub { color: #fff; }
 .lbl { font-size: 22px; font-weight: 900; letter-spacing: 1.5px; text-transform: uppercase; }
 .live { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
 .live .box { text-align: center; display: flex; flex-direction: column; justify-content: center; gap: 4px; height: 168px; }
@@ -1122,6 +1120,7 @@ html, body { width: 1448px; height: 1072px; overflow: hidden; background: #fff; 
 .fr .wd { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
 .fr.hdr { flex: none; border-top: none; font-size: 20px; font-weight: 900; letter-spacing: 1.5px; text-transform: uppercase; padding: 2px 0 0; }
 .fr b { font-weight: 900; }
+.fr b.ft { font-weight: 500; font-size: calc(var(--fs, 28px) * 0.86); color: #444; }
 .fr i { font-style: normal; font-weight: 700; font-size: calc(var(--fs, 28px) * 0.82); color: #222; }
 .rec { display: flex; flex-direction: column; }
 .rec .spot { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; padding: 10px 0; border-top: 2px solid #ccc; }
@@ -1171,7 +1170,7 @@ def generate_eink(swell_data, surf_proj, wind_data, tide_timeline, weather_env, 
     fc = ""
     for day in days:
         rows = "".join(
-            f'<div class="fr"><b>{s["label"]}</b>'
+            f'<div class="fr"><b class="ft">{s["label"]}</b>'
             f'<b>{s["surf_range"]}</b><i>{s["surf_desc"]}</i>'
             f'<span class="wc"><b>{temp_txt(s)}</b>{wmo_svg(s["code"], round(fs * 1.2))}</span>'
             f'<b>{s["swell"]}</b>'
@@ -1211,10 +1210,10 @@ def generate_eink(swell_data, surf_proj, wind_data, tide_timeline, weather_env, 
   <div>
     <div class="sec-head"><h1>{wave_logo(44)} Jimbo's Surf Forecast</h1><span>updated {update_timestamp}</span></div>
     <div class="live">
+      <div class="box"><span class="lbl">Predicted Surf</span>
+        <div class="val">{surf_proj['range']}</div><div class="sub">{surf_proj['desc']}</div></div>
       <div class="box"><span class="lbl">Primary Swell</span>
         <div class="val">{swell_data['height']}ft @ {swell_data['period']}s</div><div class="sub">{swell_data['energy']} kW/m</div></div>
-      <div class="box inv"><span class="lbl">Predicted Surf</span>
-        <div class="val">{surf_proj['range']}</div><div class="sub">{surf_proj['desc']}</div></div>
       <div class="box"><span class="lbl">Swell Direction</span>
         <div class="val">{swell_data['dir']}° {arrow(swell_data['dir'], 54)}</div><div class="sub">Optimum: {OPTIMUM_SWELL_DIR}°</div></div>
       <div class="box"><span class="lbl">Wind (mph)</span>
@@ -1231,7 +1230,7 @@ def generate_eink(swell_data, surf_proj, wind_data, tide_timeline, weather_env, 
         <span class="v">{svg_icon('sun', 38)}{weather_env['first_light']}</span>
         <span class="v">{svg_icon('moon', 38)}{weather_env['last_light']}</span></div></div>
     </div>
-    <div class="box tide" style="--tfs: {tfs}px;"><span class="lbl">Tide Times</span><div class="row">{nodes}</div></div>
+    <div class="box tide" style="--tfs: {tfs}px;"><span class="lbl">Tides &amp; Sunset</span><div class="row">{nodes}</div></div>
   </div>
   <div class="bottom">
     <div class="box fc" style="--fs: {fs}px;"><div class="fr hdr"><span>Time</span><span>Surf</span><span>Quality</span><span>Weather</span><span>Swell</span><span>Wind</span></div>{fc}</div>
