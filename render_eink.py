@@ -34,6 +34,27 @@ def main():
     img.rotate(-90, expand=True).save(DIST / "eink_turn_anticlockwise.png", optimize=True)
     raw.unlink()
     print("Wrote eink_landscape.png, eink_turn_anticlockwise.png")
+    render_logos()
+
+
+def render_logos():
+    """dist/logo.png (black on transparent, for the widget) and dist/apple-touch-icon.png (home screen icon)."""
+    svg_path = DIST / "logo.svg"
+    if not svg_path.exists():
+        return
+    svg = svg_path.read_text(encoding="utf-8")
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 256, "height": 256}, device_scale_factor=1)
+        page.set_content(f'<body style="margin:0;background:transparent">{svg}</body>')
+        page.screenshot(path=str(DIST / "logo.png"), omit_background=True, clip={"x": 0, "y": 0, "width": 256, "height": 256})
+        page.set_viewport_size({"width": 180, "height": 180})
+        small = svg.replace('width="256" height="256"', 'width="120" height="120"')
+        page.set_content('<body style="margin:0;background:#f5f3ee;display:flex;align-items:center;'
+                         'justify-content:center;height:180px">' + small + '</body>')
+        page.screenshot(path=str(DIST / "apple-touch-icon.png"))
+        browser.close()
+    print("Wrote logo.png, apple-touch-icon.png")
 
 
 if __name__ == "__main__":

@@ -269,14 +269,29 @@ def tide_arrow_svg(arrow, size=16):
             f'style="display:inline-block; vertical-align:-3px; flex-shrink:0;">{TIDE_ARROWS[arrow]}</svg>')
 
 
+LOGO_CREST = "M6 40C7 24 20 10 36 10c11 0 19 7 19 16 0 7-5 11-10 10-5-1-7-7-2-10"
+LOGO_WATER = "M6 51q6.5-6 13 0t13 0 13 0 13 0"
+
+
 def wave_logo(size=40):
     """Bold stylised wave for the e-ink title: a curling crest over two lines of water."""
     return (f'<svg width="{size}" height="{size}" viewBox="0 0 64 64" fill="none" stroke="currentColor" '
             f'stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" '
             f'style="display:inline-block; flex-shrink:0;">'
-            f'<path d="M6 40C7 24 20 10 36 10c11 0 19 7 19 16 0 7-5 11-10 10-5-1-7-7-2-10"/>'
-            f'<path d="M6 51q6.5-6 13 0t13 0 13 0 13 0"/>'
+            f'<path d="{LOGO_CREST}"/>'
+            f'<path d="{LOGO_WATER}"/>'
             f'</svg>')
+
+
+def write_logo_svg():
+    """Plain black logo for render_eink.py to turn into the widget logo and touch icon PNGs."""
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64" fill="none" '
+           'stroke="#000" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">'
+           f'<path d="{LOGO_CREST}"/><path d="{LOGO_WATER}"/></svg>')
+    try:
+        (Path("dist") / "logo.svg").write_text(svg, encoding="utf-8")
+    except Exception as exc:
+        log.warning("Could not write logo.svg: %s", exc)
 
 
 def wmo_icon_name(code):
@@ -967,7 +982,8 @@ def generate_microsite(swell_data, surf_proj, wind_data, tide_timeline, weather_
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>North Devon Surf Conditions</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%230f172a'><path d='M2 13c2.5 0 4-1.5 5.5-3s3-3 5.5-3 4 1.5 5.5 3 3 3 5.5 3v2c-2.5 0-4-1.5-5.5-3s-3-3-5.5-3-4 1.5-5.5 3-3 3-5.5 3v-2z'/></svg>">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='white'/><g fill='none' stroke='%230f172a' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'><path d='{LOGO_CREST}'/><path d='{LOGO_WATER}'/></g></svg>">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,100..1000;1,9..40,100..1000&display=swap" rel="stylesheet">
 <script>
   (function () {{
@@ -1342,6 +1358,7 @@ def main():
 
     generate_microsite(swell, surf_proj, wind, tide_timeline, weather_env, spot_commentary, extended_forecast, update_timestamp)
     generate_eink(swell, surf_proj, wind, tide_timeline, weather_env, spot_commentary, extended_forecast, update_timestamp)
+    write_logo_svg()
     write_forecast_json(now, swell, surf_proj, wind, tide_timeline, weather_env, spot_commentary, extended_forecast, update_timestamp)
     log.info("Generated dist/index.html, dist/eink.html and dist/forecast.json (%s)", update_timestamp)
 
