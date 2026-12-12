@@ -1,4 +1,5 @@
 import itertools
+import json
 import logging
 import math
 import os
@@ -1241,6 +1242,59 @@ def generate_eink(swell_data, surf_proj, wind_data, tide_timeline, weather_env, 
         f.write(html)
 
 
+def write_forecast_json(now, swell, surf_proj, wind, tide_timeline, weather_env, spot_commentary, extended_forecast, update_timestamp):
+    """Compact data file for phone widgets (dist/forecast.json). Never breaks the main build."""
+    try:
+        tide_types = {"↑": "High", "↓": "Low", "↗": "Rising", "↘": "Falling"}
+        slots = []
+        for day in extended_forecast:
+            for sl in day["slots"]:
+                slots.append({
+                    "day": day["date"].split(",")[0][:3],
+                    "time": sl["label"],
+                    "surf": sl["surf_range"],
+                    "quality": sl["surf_desc"],
+                    "swell": sl["swell"],
+                    "wind": sl["wind_val"],
+                    "wind_compass": sl["wind_compass"],
+                    "wind_alignment": sl["wind_desc"],
+                    "temp": sl["temp_val"],
+                })
+        spots = sorted(
+            ({"name": name.split(" (")[0], "score": res["score_10"], "text": res["text"]}
+             for name, res in spot_commentary.items()),
+            key=lambda x: -x["score"],
+        )
+        data = {
+            "updated": update_timestamp,
+            "updated_iso": now.isoformat(),
+            "now": {
+                "surf": surf_proj["range"],
+                "quality": surf_proj["desc"],
+                "swell_ft": swell["height"],
+                "swell_period": swell["period"],
+                "swell_dir": swell["dir"],
+                "swell_kw": swell["energy"],
+                "wind_speed": wind["speed"],
+                "wind_gust": wind["gust"],
+                "wind_dir": wind["dir"],
+                "wind_compass": deg_to_compass(wind["dir"]),
+                "wind_alignment": get_wind_alignment(wind["dir"]),
+                "weather": weather_env["condition"],
+                "air_temp": weather_env["air_temp"],
+                "water_temp": weather_env["water_temp"],
+            },
+            "sun": {k: weather_env.get(k) for k in ("sunrise", "sunset", "first_light", "last_light")},
+            "tides": [{"time": t["raw_time"], "type": tide_types.get(t["arrow"], "")} for t in tide_timeline],
+            "forecast": slots,
+            "spots": spots,
+        }
+        with open(Path("dist") / "forecast.json", "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+    except Exception as exc:  # the widget file is a bonus, never fail the site over it
+        log.warning("Could not write forecast.json: %s", exc)
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     now = get_uk_time()
@@ -1288,7 +1342,8 @@ def main():
 
     generate_microsite(swell, surf_proj, wind, tide_timeline, weather_env, spot_commentary, extended_forecast, update_timestamp)
     generate_eink(swell, surf_proj, wind, tide_timeline, weather_env, spot_commentary, extended_forecast, update_timestamp)
-    log.info("Generated dist/index.html and dist/eink.html (%s)", update_timestamp)
+    write_forecast_json(now, swell, surf_proj, wind, tide_timeline, weather_env, spot_commentary, extended_forecast, update_timestamp)
+    log.info("Generated dist/index.html, dist/eink.html and dist/forecast.json (%s)", update_timestamp)
 
 
 if __name__ == "__main__":
